@@ -110,43 +110,43 @@ describe('SyncPushRequestDto size limits', () => {
     );
   });
 
-  it('caps exercises per workout at 50', async () => {
+  it('caps exercises per workout at 200', async () => {
     const ok = workout({
-      exercises: Array.from({ length: 50 }, () => exercise(1)),
+      exercises: Array.from({ length: 200 }, () => exercise(1)),
     });
     await expect(validatePush({ workouts: [ok] })).resolves.toBeDefined();
 
     const tooMany = workout({
-      exercises: Array.from({ length: 51 }, () => exercise(1)),
+      exercises: Array.from({ length: 201 }, () => exercise(1)),
     });
     expect(await messagesFor({ workouts: [tooMany] })).toEqual([
-      'workouts.0.exercises must contain no more than 50 elements',
+      'workouts.0.exercises must contain no more than 200 elements',
     ]);
   });
 
-  it('caps sets per exercise at 100', async () => {
+  it('caps sets per exercise at 500', async () => {
     await expect(
-      validatePush({ workouts: [workout({ exercises: [exercise(100)] })] }),
+      validatePush({ workouts: [workout({ exercises: [exercise(500)] })] }),
     ).resolves.toBeDefined();
     expect(
       await messagesFor({
-        workouts: [workout({ exercises: [exercise(101)] })],
+        workouts: [workout({ exercises: [exercise(501)] })],
       }),
     ).toEqual([
-      'workouts.0.exercises.0.sets must contain no more than 100 elements',
+      'workouts.0.exercises.0.sets must contain no more than 500 elements',
     ]);
   });
 
-  it('caps heart rate samples per workout at 5000', async () => {
+  it('caps heart rate samples per workout at 100000', async () => {
     await expect(
-      validatePush({ workouts: [workout({ heartRateSamples: hr(5000) })] }),
+      validatePush({ workouts: [workout({ heartRateSamples: hr(100000) })] }),
     ).resolves.toBeDefined();
     expect(
       await messagesFor({
-        workouts: [workout({ heartRateSamples: hr(5001) })],
+        workouts: [workout({ heartRateSamples: hr(100001) })],
       }),
     ).toEqual([
-      'workouts.0.heartRateSamples must contain no more than 5000 elements',
+      'workouts.0.heartRateSamples must contain no more than 100000 elements',
     ]);
   });
 });

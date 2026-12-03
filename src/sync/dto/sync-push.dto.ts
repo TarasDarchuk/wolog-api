@@ -33,9 +33,13 @@ export const SYNC_PUSH_LIMITS = {
   templates: 50,
   folders: 200,
   measurements: 500,
-  exercisesPerWorkout: 50,
-  setsPerExercise: 100,
-  heartRateSamplesPerWorkout: 5000,
+  // Nested caps are generous on purpose: an over-cap workout fails its whole
+  // batch, and released apps can't change what they send. The app uploads a
+  // workout's heart rate un-thinned (Apple Watch can sample ~1/s, so 2 h is
+  // ~7 000 samples); 100 000 ≈ 28 h at 1 Hz.
+  exercisesPerWorkout: 200,
+  setsPerExercise: 500,
+  heartRateSamplesPerWorkout: 100_000,
 } as const;
 
 // ─── Heart Rate Sample DTO ──────────────────────────────────────────────────
