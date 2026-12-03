@@ -242,6 +242,14 @@ export class SubscriptionsService {
     });
     if (!user) throw new NotFoundException('User not found');
 
+    // The app reports on every launch; most reports change nothing. Skip
+    // the write and the Adapty call then. Not when the stored Pro has an
+    // expiry in the past: "Pro now" from the app must still clear it (or,
+    // for webhook accounts, be verified with Adapty).
+    const expired =
+      !!user.proExpiresAt && user.proExpiresAt.getTime() < Date.now();
+    if (user.isPro === isPro && !(isPro && expired)) return { isPro };
+
     const webhookKnowsUser =
       user.paywallCohort === PaywallCohort.NEW &&
       !!(await this.prisma.subscriptionEvent.findFirst({

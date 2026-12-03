@@ -7,6 +7,9 @@ import { PushResult } from '../interfaces/push-result.interface.js';
 import { StorageService, photoKeys } from '../../storage/storage.service.js';
 import { pullPage } from '../helpers/pull-page.js';
 
+type ExistingWorkout = { id: string; userId: string; updatedAt: Date };
+type ChildOwner = { workoutId?: string; userId?: string };
+
 @Injectable()
 export class WorkoutSyncService {
   private readonly logger = new Logger(WorkoutSyncService.name);
@@ -18,12 +21,32 @@ export class WorkoutSyncService {
 
   async push(userId: string, workouts: WorkoutPushDto[]): Promise<PushResult> {
     const result: PushResult = { accepted: [], rejected: [] };
+    if (!workouts.length) return result;
+
+    // One query each for the batch's existing workouts and child-id owners
+    // instead of 4 per workout. Postgres returns uuids lowercased while the
+    // client sends them uppercase, hence the lowercase keys.
+    let existingById: Map<string, ExistingWorkout>;
+    let childOwners: Map<string, ChildOwner>;
+    try {
+      [existingById, childOwners] = await Promise.all([
+        this.loadExisting(workouts),
+        this.loadChildOwners(workouts),
+      ]);
+    } catch (error) {
+      this.logger.error(
+        `Failed to load ${workouts.length} pushed workouts`,
+        error,
+      );
+      for (const w of workouts) {
+        result.rejected.push({ id: w.id, reason: 'error' });
+      }
+      return result;
+    }
 
     for (let workout of workouts) {
       try {
-        const existing = await this.prisma.workout.findUnique({
-          where: { id: workout.id },
-        });
+        const existing = existingById.get(workout.id.toLowerCase());
 
         const clientUpdatedAt = new Date(workout.updatedAt);
 
@@ -37,6 +60,14 @@ export class WorkoutSyncService {
           continue;
         }
 
+        // Same version the server already has (a re-push): nothing to write.
+        // Rewriting would move updatedAt to now and make every other device
+        // download the workout again.
+        if (existing && existing.updatedAt >= clientUpdatedAt) {
+          result.accepted.push(workout.id);
+          continue;
+        }
+
         if (
           workout.photos?.length &&
           (await this.ownsForeignPhoto(userId, workout.photos))
@@ -45,7 +76,11 @@ export class WorkoutSyncService {
           continue;
         }
 
-        const remapped = await this.remapForeignChildIds(userId, workout);
+        const remapped = this.remapForeignChildIds(
+          userId,
+          workout,
+          childOwners,
+        );
         if (!remapped) {
           result.rejected.push({ id: workout.id, reason: 'forbidden' });
           continue;
@@ -156,6 +191,8 @@ export class WorkoutSyncService {
           }
         });
 
+        this.recordWrite(userId, workout, existingById, childOwners);
+
         if (removedPhotoIds.length) {
           await this.storage.deleteQuietly(
             removedPhotoIds.flatMap((id) => photoKeys(userId, id)),
@@ -172,6 +209,116 @@ export class WorkoutSyncService {
     return result;
   }
 
+  /** Existing workouts of the batch (any owner — foreign ones → forbidden). */
+  private async loadExisting(
+    workouts: WorkoutPushDto[],
+  ): Promise<Map<string, ExistingWorkout>> {
+    const rows = await this.prisma.workout.findMany({
+      where: { id: { in: workouts.map((w) => w.id) } },
+      select: { id: true, userId: true, updatedAt: true },
+    });
+    return new Map(rows.map((r) => [r.id.toLowerCase(), r]));
+  }
+
+  /**
+   * Current owner workout of every child id (exercise, set, superset) the
+   * batch sends, keyed by lowercased id. Kept in step with the writes made
+   * while the batch is processed (recordWrite), so each workout sees the
+   * same state a per-workout lookup would have seen.
+   */
+  private async loadChildOwners(
+    workouts: WorkoutPushDto[],
+  ): Promise<Map<string, ChildOwner>> {
+    const exerciseIds = workouts.flatMap((w) => w.exercises.map((we) => we.id));
+    const setIds = workouts.flatMap((w) =>
+      w.exercises.flatMap((we) => (we.sets ?? []).map((s) => s.id)),
+    );
+    const supersetIds = workouts.flatMap((w) =>
+      (w.supersets ?? []).map((ss) => ss.id),
+    );
+
+    const [exs, sets, sss] = await Promise.all([
+      exerciseIds.length
+        ? this.prisma.workoutExercise.findMany({
+            where: { id: { in: exerciseIds } },
+            select: {
+              id: true,
+              workoutId: true,
+              workout: { select: { userId: true } },
+            },
+          })
+        : [],
+      setIds.length
+        ? this.prisma.exerciseSet.findMany({
+            where: { id: { in: setIds } },
+            select: {
+              id: true,
+              workoutExercise: {
+                select: {
+                  workoutId: true,
+                  workout: { select: { userId: true } },
+                },
+              },
+            },
+          })
+        : [],
+      supersetIds.length
+        ? this.prisma.workoutSuperset.findMany({
+            where: { id: { in: supersetIds } },
+            select: {
+              id: true,
+              workoutId: true,
+              workout: { select: { userId: true } },
+            },
+          })
+        : [],
+    ]);
+
+    const owners = new Map<string, ChildOwner>();
+    const add = (id: string, workoutId?: string, userId?: string) =>
+      owners.set(id.toLowerCase(), {
+        workoutId: workoutId?.toLowerCase(),
+        userId,
+      });
+    for (const r of exs) add(r.id, r.workoutId, r.workout?.userId);
+    for (const r of sets) {
+      add(
+        r.id,
+        r.workoutExercise?.workoutId,
+        r.workoutExercise?.workout?.userId,
+      );
+    }
+    for (const r of sss) add(r.id, r.workoutId, r.workout?.userId);
+    return owners;
+  }
+
+  /** Mirrors a committed write into the batch's lookup maps. */
+  private recordWrite(
+    userId: string,
+    workout: WorkoutPushDto,
+    existingById: Map<string, ExistingWorkout>,
+    childOwners: Map<string, ChildOwner>,
+  ): void {
+    const workoutId = workout.id.toLowerCase();
+    existingById.set(workoutId, {
+      id: workout.id,
+      userId,
+      updatedAt: new Date(),
+    });
+    // The old children were deleted and the pushed ones inserted.
+    for (const [id, owner] of childOwners) {
+      if (owner.workoutId === workoutId) childOwners.delete(id);
+    }
+    const owner = { workoutId, userId };
+    for (const we of workout.exercises) {
+      childOwners.set(we.id.toLowerCase(), owner);
+      for (const s of we.sets ?? []) childOwners.set(s.id.toLowerCase(), owner);
+    }
+    for (const ss of workout.supersets ?? []) {
+      childOwners.set(ss.id.toLowerCase(), owner);
+    }
+  }
+
   /**
    * Children are replaced by id, so an id that already belongs to another workout
    * fails the createMany (P2002) — every workout in a bulk re-push whose children
@@ -179,48 +326,24 @@ export class WorkoutSyncService {
    * ones (the pull hands them back to the client); ids of another user's
    * workout → null.
    */
-  private async remapForeignChildIds(
+  private remapForeignChildIds(
     userId: string,
     workout: WorkoutPushDto,
-  ): Promise<WorkoutPushDto | null> {
-    const exerciseIds = workout.exercises.map((we) => we.id);
-    const setIds = workout.exercises.flatMap((we) =>
-      (we.sets ?? []).map((s) => s.id),
-    );
-    const supersetIds = (workout.supersets ?? []).map((ss) => ss.id);
-
-    const notThis = { not: workout.id };
-    const [exs, sets, sss] = await Promise.all([
-      this.prisma.workoutExercise.findMany({
-        where: { id: { in: exerciseIds }, workoutId: notThis },
-        select: { id: true, workout: { select: { userId: true } } },
-      }),
-      this.prisma.exerciseSet.findMany({
-        where: {
-          id: { in: setIds },
-          workoutExercise: { workoutId: notThis },
-        },
-        select: {
-          id: true,
-          workoutExercise: {
-            select: { workout: { select: { userId: true } } },
-          },
-        },
-      }),
-      this.prisma.workoutSuperset.findMany({
-        where: { id: { in: supersetIds }, workoutId: notThis },
-        select: { id: true, workout: { select: { userId: true } } },
-      }),
-    ]);
-
-    const owners = [
-      ...exs.map((r) => ({ id: r.id, userId: r.workout?.userId })),
-      ...sets.map((r) => ({
-        id: r.id,
-        userId: r.workoutExercise?.workout?.userId,
-      })),
-      ...sss.map((r) => ({ id: r.id, userId: r.workout?.userId })),
+    childOwners: Map<string, ChildOwner>,
+  ): WorkoutPushDto | null {
+    const thisId = workout.id.toLowerCase();
+    const childIds = [
+      ...workout.exercises.map((we) => we.id),
+      ...workout.exercises.flatMap((we) => (we.sets ?? []).map((s) => s.id)),
+      ...(workout.supersets ?? []).map((ss) => ss.id),
     ];
+    const owners: { id: string; userId?: string }[] = [];
+    for (const id of childIds) {
+      const owner = childOwners.get(id.toLowerCase());
+      if (owner && owner.workoutId !== thisId) {
+        owners.push({ id, userId: owner.userId });
+      }
+    }
     if (owners.length === 0) return workout;
     if (owners.some((o) => o.userId !== userId)) {
       this.logger.warn(
@@ -229,7 +352,6 @@ export class WorkoutSyncService {
       return null;
     }
 
-    // Postgres returns ids lowercased; clients send them uppercase
     const fresh = new Map(
       owners.map((o) => [o.id.toLowerCase(), randomUUID()]),
     );

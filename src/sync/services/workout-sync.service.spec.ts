@@ -44,7 +44,8 @@ describe('WorkoutSyncService', () => {
     prisma = createMockPrismaService();
     storage = createMockStorageService();
     service = new WorkoutSyncService(prisma as any, storage as any);
-    // No child id belongs to another workout
+    // No existing workout, no child id belongs to another workout
+    prisma.workout.findMany.mockResolvedValue([]);
     prisma.workoutExercise.findMany.mockResolvedValue([]);
     prisma.exerciseSet.findMany.mockResolvedValue([]);
     prisma.workoutSuperset.findMany.mockResolvedValue([]);
@@ -54,7 +55,7 @@ describe('WorkoutSyncService', () => {
 
   describe('push with child ids owned by another workout', () => {
     beforeEach(() => {
-      prisma.workout.findUnique.mockResolvedValue(null);
+      prisma.workout.findMany.mockResolvedValue([]);
       prisma.workout.upsert.mockResolvedValue({});
       prisma.workoutExercise.createMany.mockResolvedValue({ count: 1 });
       prisma.exerciseSet.createMany.mockResolvedValue({ count: 1 });
@@ -63,10 +64,18 @@ describe('WorkoutSyncService', () => {
 
     it('reassigns ids held by another workout of the same user', async () => {
       prisma.workoutExercise.findMany.mockResolvedValue([
-        { id: 'we-1', workout: { userId: USER_ID } },
+        {
+          id: 'we-1',
+          workoutId: 'other-workout',
+          workout: { userId: USER_ID },
+        },
       ]);
       prisma.workoutSuperset.findMany.mockResolvedValue([
-        { id: 'ss-1', workout: { userId: USER_ID } },
+        {
+          id: 'ss-1',
+          workoutId: 'other-workout',
+          workout: { userId: USER_ID },
+        },
       ]);
       const dto = makeWorkoutPushDto({
         supersets: [
@@ -95,7 +104,10 @@ describe('WorkoutSyncService', () => {
       prisma.exerciseSet.findMany.mockResolvedValue([
         {
           id: 'set-1',
-          workoutExercise: { workout: { userId: OTHER_USER_ID } },
+          workoutExercise: {
+            workoutId: 'foreign-workout',
+            workout: { userId: OTHER_USER_ID },
+          },
         },
       ]);
 
@@ -107,17 +119,57 @@ describe('WorkoutSyncService', () => {
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
-    it('only looks for ids outside the pushed workout', async () => {
-      await service.push(USER_ID, [makeWorkoutPushDto()]);
+    it("keeps ids that already belong to the pushed workout's own children", async () => {
+      prisma.workout.findMany.mockResolvedValue([
+        makeExistingWorkout({ updatedAt: new Date(PAST) }),
+      ]);
+      prisma.workoutExercise.findMany.mockResolvedValue([
+        // Postgres returns uuids lowercased, clients send them uppercase
+        { id: 'we-1', workoutId: 'workout-1', workout: { userId: USER_ID } },
+      ]);
+
+      await service.push(USER_ID, [makeWorkoutPushDto({ id: 'WORKOUT-1' })]);
 
       expect(prisma.workoutExercise.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: { in: ['we-1'] }, workoutId: { not: 'workout-1' } },
-        }),
+        expect.objectContaining({ where: { id: { in: ['we-1'] } } }),
       );
       expect(prisma.workoutExercise.createMany).toHaveBeenCalledWith({
         data: [expect.objectContaining({ id: 'we-1' })],
       });
+    });
+
+    it('looks up the whole batch with one query per table', async () => {
+      const w2 = makeWorkoutPushDto({ id: 'workout-2' });
+      w2.exercises[0].id = 'we-2';
+      w2.exercises[0].sets[0].id = 'set-2';
+
+      const result = await service.push(USER_ID, [makeWorkoutPushDto(), w2]);
+
+      expect(result.accepted).toEqual(['workout-1', 'workout-2']);
+      expect(prisma.workout.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.workout.findMany).toHaveBeenCalledWith({
+        where: { id: { in: ['workout-1', 'workout-2'] } },
+        select: { id: true, userId: true, updatedAt: true },
+      });
+      expect(prisma.workoutExercise.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.exerciseSet.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.workout.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('reassigns ids an earlier workout of the same batch just took', async () => {
+      // workout-2 reuses workout-1's child ids (both new): the per-workout
+      // lookup used to find them in the DB after workout-1 was written.
+      const result = await service.push(USER_ID, [
+        makeWorkoutPushDto(),
+        makeWorkoutPushDto({ id: 'workout-2' }),
+      ]);
+
+      expect(result.accepted).toEqual(['workout-1', 'workout-2']);
+      const calls = prisma.workoutExercise.createMany.mock.calls as [
+        { data: { id: string }[] },
+      ][];
+      expect(calls[0][0].data[0].id).toBe('we-1');
+      expect(calls[1][0].data[0].id).not.toBe('we-1');
     });
   });
 
@@ -125,7 +177,7 @@ describe('WorkoutSyncService', () => {
 
   describe('push', () => {
     it('accepts a new workout', async () => {
-      prisma.workout.findUnique.mockResolvedValue(null);
+      prisma.workout.findMany.mockResolvedValue([]);
       prisma.workout.upsert.mockResolvedValue({});
       prisma.workoutExercise.createMany.mockResolvedValue({ count: 1 });
       prisma.exerciseSet.createMany.mockResolvedValue({ count: 1 });
@@ -138,9 +190,9 @@ describe('WorkoutSyncService', () => {
     });
 
     it('accepts update when client is newer — deletes children first', async () => {
-      prisma.workout.findUnique.mockResolvedValue(
+      prisma.workout.findMany.mockResolvedValue([
         makeExistingWorkout({ updatedAt: new Date(PAST) }),
-      );
+      ]);
       prisma.workout.upsert.mockResolvedValue({});
       prisma.workoutExercise.createMany.mockResolvedValue({ count: 1 });
       prisma.exerciseSet.createMany.mockResolvedValue({ count: 1 });
@@ -158,9 +210,9 @@ describe('WorkoutSyncService', () => {
     });
 
     it('rejects when server is newer', async () => {
-      prisma.workout.findUnique.mockResolvedValue(
+      prisma.workout.findMany.mockResolvedValue([
         makeExistingWorkout({ updatedAt: new Date(FUTURE) }),
-      );
+      ]);
 
       const result = await service.push(USER_ID, [makeWorkoutPushDto()]);
 
@@ -170,10 +222,46 @@ describe('WorkoutSyncService', () => {
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
+    it('accepts a re-push of the same version without writing anything', async () => {
+      // Client sends exactly the updatedAt the server has (e.g. re-upload
+      // after a reinstall): rewriting would move updatedAt to now and make
+      // every other device download the workout again.
+      prisma.workout.findMany.mockResolvedValue([
+        makeExistingWorkout({ updatedAt: new Date(NOW) }),
+      ]);
+
+      const result = await service.push(USER_ID, [
+        makeWorkoutPushDto({ photos: [makePhotoDto(PHOTO_A)] }),
+      ]);
+
+      expect(result).toEqual({ accepted: ['workout-1'], rejected: [] });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.workout.upsert).not.toHaveBeenCalled();
+      expect(prisma.workoutExercise.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.workoutExercise.createMany).not.toHaveBeenCalled();
+      expect(prisma.photo.upsert).not.toHaveBeenCalled();
+    });
+
+    it('still rejects an older client version as server_newer', async () => {
+      prisma.workout.findMany.mockResolvedValue([
+        makeExistingWorkout({ updatedAt: new Date(NOW) }),
+      ]);
+
+      const result = await service.push(USER_ID, [
+        makeWorkoutPushDto({ updatedAt: PAST }),
+      ]);
+
+      expect(result).toEqual({
+        accepted: [],
+        rejected: [{ id: 'workout-1', reason: 'server_newer' }],
+      });
+      expect(prisma.workout.upsert).not.toHaveBeenCalled();
+    });
+
     it('rejects when userId does not match (forbidden)', async () => {
-      prisma.workout.findUnique.mockResolvedValue(
+      prisma.workout.findMany.mockResolvedValue([
         makeExistingWorkout({ userId: OTHER_USER_ID }),
-      );
+      ]);
 
       const result = await service.push(USER_ID, [makeWorkoutPushDto()]);
 
@@ -183,7 +271,7 @@ describe('WorkoutSyncService', () => {
     });
 
     it('accepts soft delete (deletedAt set)', async () => {
-      prisma.workout.findUnique.mockResolvedValue(null);
+      prisma.workout.findMany.mockResolvedValue([]);
       prisma.workout.upsert.mockResolvedValue({});
       prisma.workoutExercise.createMany.mockResolvedValue({ count: 1 });
       prisma.exerciseSet.createMany.mockResolvedValue({ count: 1 });
@@ -202,7 +290,7 @@ describe('WorkoutSyncService', () => {
     });
 
     it('rejects with error on exception', async () => {
-      prisma.workout.findUnique.mockRejectedValue(new Error('DB error'));
+      prisma.workout.findMany.mockRejectedValue(new Error('DB error'));
 
       const result = await service.push(USER_ID, [makeWorkoutPushDto()]);
 
@@ -210,7 +298,7 @@ describe('WorkoutSyncService', () => {
     });
 
     it('creates supersets when provided', async () => {
-      prisma.workout.findUnique.mockResolvedValue(null);
+      prisma.workout.findMany.mockResolvedValue([]);
       prisma.workout.upsert.mockResolvedValue({});
       prisma.workoutExercise.createMany.mockResolvedValue({ count: 0 });
       prisma.workoutSuperset.createMany.mockResolvedValue({ count: 1 });
@@ -238,7 +326,7 @@ describe('WorkoutSyncService', () => {
     });
 
     it('creates exercise sets via createMany', async () => {
-      prisma.workout.findUnique.mockResolvedValue(null);
+      prisma.workout.findMany.mockResolvedValue([]);
       prisma.workout.upsert.mockResolvedValue({});
       prisma.workoutExercise.createMany.mockResolvedValue({ count: 1 });
       prisma.exerciseSet.createMany.mockResolvedValue({ count: 1 });
@@ -258,7 +346,7 @@ describe('WorkoutSyncService', () => {
       });
     });
     it('stores per-exercise rest, null when the client omits it', async () => {
-      prisma.workout.findUnique.mockResolvedValue(null);
+      prisma.workout.findMany.mockResolvedValue([]);
       prisma.workout.upsert.mockResolvedValue({});
       prisma.workoutExercise.createMany.mockResolvedValue({ count: 2 });
       prisma.exerciseSet.createMany.mockResolvedValue({ count: 0 });
@@ -283,9 +371,9 @@ describe('WorkoutSyncService', () => {
 
   describe('push photos', () => {
     beforeEach(() => {
-      prisma.workout.findUnique.mockResolvedValue(
+      prisma.workout.findMany.mockResolvedValue([
         makeExistingWorkout({ updatedAt: new Date(PAST) }),
-      );
+      ]);
       prisma.workout.upsert.mockResolvedValue({});
       prisma.workoutExercise.createMany.mockResolvedValue({ count: 1 });
       prisma.exerciseSet.createMany.mockResolvedValue({ count: 1 });
@@ -449,7 +537,7 @@ describe('WorkoutSyncService', () => {
     });
 
     it('creates photos for a new workout without looking for removals', async () => {
-      prisma.workout.findUnique.mockResolvedValue(null);
+      prisma.workout.findMany.mockResolvedValue([]);
 
       const result = await service.push(USER_ID, [
         makeWorkoutPushDto({

@@ -213,6 +213,48 @@ describe('SubscriptionsService', () => {
       expect(prisma.user.update).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['legacy, Pro on', PaywallCohort.LEGACY, true, FUTURE],
+      ['legacy, Pro off', PaywallCohort.LEGACY, false, null],
+      ['null cohort, Pro on without expiry', null, true, null],
+      ['new cohort, Pro on', PaywallCohort.NEW, true, FUTURE],
+      ['new cohort, Pro off', PaywallCohort.NEW, false, null],
+    ])(
+      'writes nothing and skips Adapty when isPro is unchanged (%s)',
+      async (_name, paywallCohort, isPro, proExpiresAt) => {
+        prisma.user.findUnique.mockResolvedValue(
+          user({ paywallCohort, isPro, proExpiresAt }),
+        );
+        webhookReported(true);
+
+        await expect(service.setProFromClient(USER_ID, isPro)).resolves.toEqual(
+          { isPro },
+        );
+        expect(prisma.user.update).not.toHaveBeenCalled();
+        expect(adapty.premiumStatus).not.toHaveBeenCalled();
+        expect(prisma.subscriptionEvent.findFirst).not.toHaveBeenCalled();
+      },
+    );
+
+    it('still verifies an unchanged isPro=true whose stored expiry has passed', async () => {
+      prisma.user.findUnique.mockResolvedValue(
+        user({ isPro: true, proExpiresAt: new Date(Date.now() - HOUR) }),
+      );
+      webhookReported(true);
+      adapty.premiumStatus.mockResolvedValue({
+        active: true,
+        expiresAt: FUTURE,
+      });
+
+      await service.setProFromClient(USER_ID, true);
+
+      expect(adapty.premiumStatus).toHaveBeenCalledWith(USER_ID);
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: USER_ID },
+        data: { isPro: true, proExpiresAt: FUTURE },
+      });
+    });
+
     it('applies isPro=false once the webhook expiry has passed', async () => {
       prisma.user.findUnique.mockResolvedValue(
         user({ isPro: true, proExpiresAt: new Date(Date.now() - HOUR) }),

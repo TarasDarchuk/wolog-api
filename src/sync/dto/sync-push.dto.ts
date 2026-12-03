@@ -22,6 +22,26 @@ import {
 } from '../../generated/prisma/client.js';
 import { normalizeMuscleGroups } from '../helpers/normalize-muscle-group.js';
 
+// ─── Size limits ────────────────────────────────────────────────────────────
+// The iOS client sends ≤25 workouts or ≤100 flat records per push; these caps
+// leave room for older/other clients while bounding one request's work.
+// Over a cap → 400 "<path> must contain no more than N elements".
+
+export const SYNC_PUSH_LIMITS = {
+  workouts: 100,
+  exercises: 500,
+  templates: 50,
+  folders: 200,
+  measurements: 500,
+  // Nested caps are generous on purpose: an over-cap workout fails its whole
+  // batch, and released apps can't change what they send. The app uploads a
+  // workout's heart rate un-thinned (Apple Watch can sample ~1/s, so 2 h is
+  // ~7 000 samples); 100 000 ≈ 28 h at 1 Hz.
+  exercisesPerWorkout: 200,
+  setsPerExercise: 500,
+  heartRateSamplesPerWorkout: 100_000,
+} as const;
+
 // ─── Heart Rate Sample DTO ──────────────────────────────────────────────────
 
 export class HeartRateSampleDto {
@@ -94,6 +114,7 @@ export class WorkoutExercisePushDto {
   restTimerSeconds?: number;
 
   @IsArray()
+  @ArrayMaxSize(SYNC_PUSH_LIMITS.setsPerExercise)
   @ValidateNested({ each: true })
   @Type(() => ExerciseSetPushDto)
   sets: ExerciseSetPushDto[];
@@ -166,6 +187,7 @@ export class WorkoutPushDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(SYNC_PUSH_LIMITS.heartRateSamplesPerWorkout)
   @ValidateNested({ each: true })
   @Type(() => HeartRateSampleDto)
   heartRateSamples?: HeartRateSampleDto[];
@@ -178,6 +200,7 @@ export class WorkoutPushDto {
   deletedAt?: string;
 
   @IsArray()
+  @ArrayMaxSize(SYNC_PUSH_LIMITS.exercisesPerWorkout)
   @ValidateNested({ each: true })
   @Type(() => WorkoutExercisePushDto)
   exercises: WorkoutExercisePushDto[];
@@ -482,30 +505,35 @@ export class MeasurementPushDto {
 export class SyncPushRequestDto {
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(SYNC_PUSH_LIMITS.workouts)
   @ValidateNested({ each: true })
   @Type(() => WorkoutPushDto)
   workouts?: WorkoutPushDto[];
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(SYNC_PUSH_LIMITS.exercises)
   @ValidateNested({ each: true })
   @Type(() => ExercisePushDto)
   exercises?: ExercisePushDto[];
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(SYNC_PUSH_LIMITS.templates)
   @ValidateNested({ each: true })
   @Type(() => TemplatePushDto)
   templates?: TemplatePushDto[];
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(SYNC_PUSH_LIMITS.folders)
   @ValidateNested({ each: true })
   @Type(() => FolderPushDto)
   folders?: FolderPushDto[];
 
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(SYNC_PUSH_LIMITS.measurements)
   @ValidateNested({ each: true })
   @Type(() => MeasurementPushDto)
   measurements?: MeasurementPushDto[];

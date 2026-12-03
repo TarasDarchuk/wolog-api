@@ -73,6 +73,33 @@ describe('MeasurementSyncService', () => {
       expect(prisma.bodyMeasurement.upsert).not.toHaveBeenCalled();
     });
 
+    it('accepts a re-push of the same version without writing', async () => {
+      prisma.bodyMeasurement.findUnique.mockResolvedValue(
+        makeExistingMeasurement({ updatedAt: new Date(NOW) }),
+      );
+
+      const result = await service.push(USER_ID, [makeMeasurementPushDto()]);
+
+      expect(result).toEqual({ accepted: ['measurement-1'], rejected: [] });
+      expect(prisma.bodyMeasurement.upsert).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('still rejects an older client version as server_newer', async () => {
+      prisma.bodyMeasurement.findUnique.mockResolvedValue(
+        makeExistingMeasurement({ updatedAt: new Date(NOW) }),
+      );
+
+      const result = await service.push(USER_ID, [
+        makeMeasurementPushDto({ updatedAt: PAST }),
+      ]);
+
+      expect(result.rejected).toEqual([
+        { id: 'measurement-1', reason: 'server_newer' },
+      ]);
+      expect(prisma.bodyMeasurement.upsert).not.toHaveBeenCalled();
+    });
+
     it('rejects when userId does not match (forbidden)', async () => {
       prisma.bodyMeasurement.findUnique.mockResolvedValue(
         makeExistingMeasurement({ userId: OTHER_USER_ID }),
@@ -328,7 +355,8 @@ describe('MeasurementSyncService', () => {
 
     it('detects hasMore with limit+1 trick', async () => {
       const records = Array.from({ length: 3 }, (_, i) =>
-        makeExistingMeasurement({ id: `m-${i}`,
+        makeExistingMeasurement({
+          id: `m-${i}`,
           updatedAt: new Date(Date.UTC(2026, 0, 1 + i)),
         }),
       );

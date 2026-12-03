@@ -66,6 +66,33 @@ describe('ExerciseSyncService', () => {
       expect(prisma.exercise.upsert).not.toHaveBeenCalled();
     });
 
+    it('accepts a re-push of the same version without writing', async () => {
+      prisma.exercise.findUnique.mockResolvedValue(
+        makeExistingExercise({ updatedAt: new Date(NOW) }),
+      );
+
+      const result = await service.push(USER_ID, [makeExercisePushDto()]);
+
+      expect(result).toEqual({ accepted: ['exercise-1'], rejected: [] });
+      expect(prisma.exercise.upsert).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('still rejects an older client version as server_newer', async () => {
+      prisma.exercise.findUnique.mockResolvedValue(
+        makeExistingExercise({ updatedAt: new Date(NOW) }),
+      );
+
+      const result = await service.push(USER_ID, [
+        makeExercisePushDto({ updatedAt: PAST }),
+      ]);
+
+      expect(result.rejected).toEqual([
+        { id: 'exercise-1', reason: 'server_newer' },
+      ]);
+      expect(prisma.exercise.upsert).not.toHaveBeenCalled();
+    });
+
     it('rejects when userId does not match (forbidden)', async () => {
       prisma.exercise.findUnique.mockResolvedValue(
         makeExistingExercise({ userId: OTHER_USER_ID }),
@@ -119,9 +146,7 @@ describe('ExerciseSyncService', () => {
 
       const result = await service.push(USER_ID, [makeExercisePushDto()]);
 
-      expect(result.rejected).toEqual([
-        { id: 'exercise-1', reason: 'error' },
-      ]);
+      expect(result.rejected).toEqual([{ id: 'exercise-1', reason: 'error' }]);
     });
   });
 
@@ -159,7 +184,8 @@ describe('ExerciseSyncService', () => {
 
     it('detects hasMore with limit+1 trick', async () => {
       const records = Array.from({ length: 3 }, (_, i) =>
-        makeExistingExercise({ id: `ex-${i}`,
+        makeExistingExercise({
+          id: `ex-${i}`,
           updatedAt: new Date(Date.UTC(2026, 0, 1 + i)),
         }),
       );
