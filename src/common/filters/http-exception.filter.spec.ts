@@ -1,3 +1,4 @@
+import { ThrottlerException } from '@nestjs/throttler';
 import {
   BadRequestException,
   Logger,
@@ -5,15 +6,23 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { HttpExceptionFilter } from './http-exception.filter.js';
+import { ShareRateLimitedException } from '../../shares/shares.service.js';
 
 describe('HttpExceptionFilter', () => {
   let filter: HttpExceptionFilter;
   let warn: jest.SpyInstance;
   let json: jest.Mock;
 
-  function run(exception: Error, body: unknown = { notes: 'private note' }) {
+  function run(
+    exception: Error,
+    body: unknown = { notes: 'private note' },
+    headers: Record<string, string> = {},
+  ) {
     json = jest.fn();
-    const response = { status: jest.fn(() => ({ json })) };
+    const response = {
+      status: jest.fn(() => ({ json })),
+      getHeader: (name: string) => headers[name],
+    };
     const request = { method: 'POST', url: '/api/v1/sync/push', body };
     filter.catch(
       exception as never,
@@ -66,5 +75,37 @@ describe('HttpExceptionFilter', () => {
     run(new NotFoundException('Photo not found'));
 
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs 429 without the request body and adds retryAfterSeconds from Retry-After', () => {
+    const response = run(new ThrottlerException(), undefined, {
+      'Retry-After': '10',
+    });
+
+    expect(response.status).toHaveBeenCalledWith(429);
+    expect(json).toHaveBeenCalledWith({
+      statusCode: 429,
+      message: 'ThrottlerException: Too Many Requests',
+      retryAfterSeconds: 10,
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(firstLog()).toContain('429 POST /api/v1/sync/push');
+    expect(firstLog()).not.toContain('Body:');
+  });
+
+  it('never logs the push payload on 429', () => {
+    run(new ThrottlerException(), { workouts: [{ notes: 'private note' }] });
+
+    expect(firstLog()).not.toContain('private note');
+  });
+
+  it('falls back to the exception retryAfterSeconds, keeping its body', () => {
+    run(new ShareRateLimitedException(3600));
+
+    expect(json).toHaveBeenCalledWith({
+      statusCode: 429,
+      message: 'Share creation rate limit exceeded',
+      retryAfterSeconds: 3600,
+    });
   });
 });

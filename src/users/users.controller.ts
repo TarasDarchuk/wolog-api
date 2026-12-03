@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Put } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { AuthService } from '../auth/auth.service.js';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { UpdateProDto } from './dto/update-pro.dto.js';
@@ -24,6 +25,7 @@ export class UsersController {
   // guard). The app reports its current subscription state here; for
   // hard-paywall accounts the Adapty webhook wins (SubscriptionsService).
   @Put('me/pro')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   setPro(@CurrentUser('id') userId: string, @Body() dto: UpdateProDto) {
     return this.subscriptions.setProFromClient(userId, dto.isPro);
   }

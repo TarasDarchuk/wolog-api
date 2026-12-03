@@ -39,6 +39,14 @@ export class MeasurementSyncService {
           continue;
         }
 
+        // Same version the server already has (a re-push): nothing to write.
+        // Rewriting would move updatedAt to now and make every other device
+        // download it again.
+        if (existing && existing.updatedAt >= clientUpdatedAt) {
+          result.accepted.push(m.id);
+          continue;
+        }
+
         if (m.photo) {
           const photo = await this.prisma.photo.findUnique({
             where: { id: m.photo.id },

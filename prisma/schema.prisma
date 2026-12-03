@@ -243,6 +243,7 @@ model Exercise {
   templateExercises TemplateExercise[]
 
   @@index([userId])
+  @@index([userId, updatedAt])
   @@index([isCustom])
 }
 

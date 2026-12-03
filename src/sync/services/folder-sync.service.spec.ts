@@ -66,6 +66,33 @@ describe('FolderSyncService', () => {
       expect(prisma.routineFolder.upsert).not.toHaveBeenCalled();
     });
 
+    it('accepts a re-push of the same version without writing', async () => {
+      prisma.routineFolder.findUnique.mockResolvedValue(
+        makeExistingFolder({ updatedAt: new Date(NOW) }),
+      );
+
+      const result = await service.push(USER_ID, [makeFolderPushDto()]);
+
+      expect(result).toEqual({ accepted: ['folder-1'], rejected: [] });
+      expect(prisma.routineFolder.upsert).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('still rejects an older client version as server_newer', async () => {
+      prisma.routineFolder.findUnique.mockResolvedValue(
+        makeExistingFolder({ updatedAt: new Date(NOW) }),
+      );
+
+      const result = await service.push(USER_ID, [
+        makeFolderPushDto({ updatedAt: PAST }),
+      ]);
+
+      expect(result.rejected).toEqual([
+        { id: 'folder-1', reason: 'server_newer' },
+      ]);
+      expect(prisma.routineFolder.upsert).not.toHaveBeenCalled();
+    });
+
     it('rejects when userId does not match (forbidden)', async () => {
       prisma.routineFolder.findUnique.mockResolvedValue(
         makeExistingFolder({ userId: OTHER_USER_ID }),
@@ -135,7 +162,8 @@ describe('FolderSyncService', () => {
 
     it('detects hasMore with limit+1 trick', async () => {
       const records = Array.from({ length: 3 }, (_, i) =>
-        makeExistingFolder({ id: `f-${i}`,
+        makeExistingFolder({
+          id: `f-${i}`,
           updatedAt: new Date(Date.UTC(2026, 0, 1 + i)),
         }),
       );

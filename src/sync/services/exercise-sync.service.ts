@@ -35,6 +35,14 @@ export class ExerciseSyncService {
           continue;
         }
 
+        // Same version the server already has (a re-push): nothing to write.
+        // Rewriting would move updatedAt to now and make every other device
+        // download it again.
+        if (existing && existing.updatedAt >= clientUpdatedAt) {
+          result.accepted.push(exercise.id);
+          continue;
+        }
+
         const primaryMuscles = exercise.primaryMuscles ?? [];
         const secondaryMuscles = exercise.secondaryMuscles ?? [];
 
@@ -54,9 +62,7 @@ export class ExerciseSyncService {
             videoUrl: exercise.videoUrl || null,
             primaryMuscles,
             secondaryMuscles,
-            deletedAt: exercise.deletedAt
-              ? new Date(exercise.deletedAt)
-              : null,
+            deletedAt: exercise.deletedAt ? new Date(exercise.deletedAt) : null,
           },
           update: {
             name: exercise.name,
@@ -69,9 +75,7 @@ export class ExerciseSyncService {
             videoUrl: exercise.videoUrl || null,
             primaryMuscles,
             secondaryMuscles,
-            deletedAt: exercise.deletedAt
-              ? new Date(exercise.deletedAt)
-              : null,
+            deletedAt: exercise.deletedAt ? new Date(exercise.deletedAt) : null,
           },
         });
 
