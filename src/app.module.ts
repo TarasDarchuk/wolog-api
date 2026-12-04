@@ -6,7 +6,6 @@ import { AppConfigModule } from './config/config.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { StorageModule } from './storage/storage.module.js';
 import { HealthModule } from './health/health.module.js';
-import { ClientConfigModule } from './app-config/app-config.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { UsersModule } from './users/users.module.js';
 import { SyncModule } from './sync/sync.module.js';
@@ -31,7 +30,6 @@ import { FaviconController } from './common/favicon.controller.js';
     ThrottlerModule.forRoot([{ ttl: 60000, limit: 60 }]),
     ScheduleModule.forRoot(),
     HealthModule,
-    ClientConfigModule,
     AuthModule,
     UsersModule,
     SyncModule,
