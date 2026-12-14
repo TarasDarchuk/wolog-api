@@ -58,6 +58,13 @@ function parseDate(value: unknown): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+function latestDate(...dates: (Date | null)[]): Date | null {
+  return dates.reduce<Date | null>(
+    (latest, d) => (d && (!latest || d > latest) ? d : latest),
+    null,
+  );
+}
+
 /** Pro per the stored (webhook) state, without the expiry grace period. */
 function webhookSaysPro(user: AccessFields, now = Date.now()): boolean {
   if (!user.isPro) return false;
@@ -144,15 +151,14 @@ export class SubscriptionsService {
     const props = event.event_properties ?? {};
     const profileEventId = str(props.profile_event_id);
     const customerUserId = str(event.customer_user_id);
-    const userId =
+    const user =
       customerUserId && isUUID(customerUserId)
-        ? ((
-            await this.prisma.user.findUnique({
-              where: { id: customerUserId },
-              select: { id: true },
-            })
-          )?.id ?? null)
+        ? await this.prisma.user.findUnique({
+            where: { id: customerUserId },
+            select: { id: true, isPro: true, proExpiresAt: true },
+          })
         : null;
+    const userId = user?.id ?? null;
 
     const expiresAt =
       parseDate(props.subscription_expires_at) ?? parseDate(props.expires_at);
@@ -189,7 +195,7 @@ export class SubscriptionsService {
       return 'stored';
     }
 
-    const update = this.accessUpdate(event.event_type, props, expiresAt);
+    const update = this.accessUpdate(event.event_type, props, user);
     if (!update) return 'stored';
     await this.prisma.user.update({ where: { id: userId }, data: update });
     return 'applied';
@@ -199,25 +205,42 @@ export class SubscriptionsService {
    * `access_level_updated` is the authoritative snapshot of the premium level;
    * other events carry `profile_has_access_level`. Events without access info
    * change nothing.
+   *
+   * During a billing grace period the subscription has already expired
+   * (`subscription_expires_at` is the failed billing date) while access lasts
+   * until `grace_period_expires_at`, so Pro lasts until the latest of the
+   * dates. Events other than `access_level_updated` (e.g.
+   * `billing_issue_detected`, which can arrive after it) never shorten the
+   * stored expiry of an active Pro.
    */
   private accessUpdate(
     eventType: string,
     props: Record<string, unknown>,
-    expiresAt: Date | null,
+    user: { isPro: boolean; proExpiresAt: Date | null } | null,
   ): Prisma.UserUpdateInput | null {
+    const accessExpiresAt = latestDate(
+      parseDate(props.subscription_expires_at),
+      parseDate(props.expires_at),
+      parseDate(props.grace_period_expires_at),
+    );
     if (eventType === 'access_level_updated') {
       const level = str(props.access_level_id);
       if (level && level !== PREMIUM_ACCESS_LEVEL) return null;
       if (typeof props.is_active !== 'boolean') return null;
       return {
         isPro: props.is_active,
-        proExpiresAt: props.is_lifetime === true ? null : expiresAt,
+        proExpiresAt: props.is_lifetime === true ? null : accessExpiresAt,
       };
     }
     if (typeof props.profile_has_access_level !== 'boolean') return null;
+    const hasAccess = props.profile_has_access_level;
+    const proExpiresAt =
+      hasAccess && user?.isPro && user.proExpiresAt
+        ? latestDate(accessExpiresAt, user.proExpiresAt)
+        : accessExpiresAt;
     return {
-      isPro: props.profile_has_access_level,
-      ...(expiresAt ? { proExpiresAt: expiresAt } : {}),
+      isPro: hasAccess,
+      ...(proExpiresAt ? { proExpiresAt } : {}),
     };
   }
 

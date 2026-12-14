@@ -428,6 +428,62 @@ describe('SubscriptionsService', () => {
       });
     });
 
+    it('keeps Pro until the end of a billing grace period', async () => {
+      await service.handleAdaptyEvent(
+        event('access_level_updated', {
+          access_level_id: 'premium',
+          is_active: true,
+          is_in_grace_period: true,
+          expires_at: '2026-11-05T10:00:00.000000+0000',
+          subscription_expires_at: '2026-11-05T10:00:00.000000+0000',
+          grace_period_expires_at: '2026-11-21T10:00:00.000000+0000',
+        }),
+      );
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: USER_UUID },
+        data: { isPro: true, proExpiresAt: new Date('2026-11-21T10:00:00Z') },
+      });
+    });
+
+    it('does not shorten an active Pro on a later billing_issue_detected', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: USER_UUID,
+        isPro: true,
+        proExpiresAt: new Date('2026-11-21T10:00:00Z'),
+      });
+      await service.handleAdaptyEvent(
+        event('billing_issue_detected', {
+          profile_has_access_level: true,
+          subscription_expires_at: '2026-11-05T10:00:00.000000+0000',
+        }),
+      );
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: USER_UUID },
+        data: { isPro: true, proExpiresAt: new Date('2026-11-21T10:00:00Z') },
+      });
+    });
+
+    it('ends Pro when the grace period ends without recovery', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: USER_UUID,
+        isPro: true,
+        proExpiresAt: new Date('2026-11-21T10:00:00Z'),
+      });
+      await service.handleAdaptyEvent(
+        event('access_level_updated', {
+          access_level_id: 'premium',
+          is_active: false,
+          expires_at: '2026-11-21T10:00:00.000000+0000',
+          subscription_expires_at: '2026-11-05T10:00:00.000000+0000',
+          grace_period_expires_at: '2026-11-21T10:00:00.000000+0000',
+        }),
+      );
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: USER_UUID },
+        data: { isPro: false, proExpiresAt: new Date('2026-11-21T10:00:00Z') },
+      });
+    });
+
     it('skips duplicates by profile_event_id', async () => {
       prisma.subscriptionEvent.create.mockRejectedValue(
         new Prisma.PrismaClientKnownRequestError('dup', {
