@@ -1,0 +1,66 @@
+name: Uptime
+
+# External uptime monitor: runs on GitHub, not Railway, so it alerts even when
+# Railway stops the services (scripts/uptime-check.sh has the details).
+# GitHub may start scheduled runs a few minutes late, and disables schedules in
+# a public repo after 60 days without commits (it emails before that) — the
+# weekly 🟢 heartbeat in Telegram shows the monitor is still alive.
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      test_alert:
+        description: Send a test message to Telegram
+        type: boolean
+        default: false
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write # save the state cache and delete the old ones
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/uptime-check.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: .uptime
+          key: uptime-state-${{ github.run_id }}
+          restore-keys: uptime-state-
+
+      - name: Check
+        env:
+          TELEGRAM_ALERT_BOT_TOKEN: ${{ secrets.TELEGRAM_ALERT_BOT_TOKEN }}
+          TELEGRAM_ALERT_CHAT_ID: ${{ secrets.TELEGRAM_ALERT_CHAT_ID }}
+          TEST_ALERT: ${{ inputs.test_alert || false }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/uptime-check.sh
+
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .uptime
+          key: uptime-state-${{ github.run_id }}
+
+      - name: Delete older state caches
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh cache list -R "$GITHUB_REPOSITORY" --key uptime-state- --limit 100 --json key --jq '.[].key' \
+            | grep -vx "uptime-state-${{ github.run_id }}" \
+            | xargs -r -n1 gh cache delete -R "$GITHUB_REPOSITORY" || true
