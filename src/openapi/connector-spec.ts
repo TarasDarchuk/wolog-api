@@ -672,7 +672,7 @@ export function buildConnectorOpenApiSpec(publicBaseUrl: string) {
                           },
                           sex: {
                             type: ['string', 'null'],
-                            enum: ['female', 'male', null],
+                            enum: ['female', 'male', 'other', null],
                           },
                           birthDate: {
                             type: ['string', 'null'],

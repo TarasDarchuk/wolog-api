@@ -446,7 +446,7 @@ model TrainingProfile {
   useMetric             Boolean?
   starterProgramId      String?
   onboardingCompletedAt DateTime?
-  /// "About you" onboarding step: female | male
+  /// "About you" onboarding step: female | male | other
   sex                   String?
   /// Day only (yyyy-MM-dd in the API), no time zone
   birthDate             DateTime? @db.Date

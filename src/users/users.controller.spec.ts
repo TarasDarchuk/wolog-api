@@ -364,6 +364,9 @@ describe('UsersController — training profile (HTTP)', () => {
 
   it('accepts the About-you edges', async () => {
     await put({ sex: 'male', heightCm: 100 }).expect(200);
+    const res = await put({ sex: 'other' }).expect(200);
+    expect(res.body.sex).toBe('other');
+    expect((await getMe()).body.trainingProfile.sex).toBe('other');
     await put({ heightCm: 250 }).expect(200);
     await put({ heightCm: 180 }).expect(200);
     await put({ birthDate: '2000-02-29' }).expect(200);
@@ -384,7 +387,8 @@ describe('UsersController — training profile (HTTP)', () => {
     ['useMetric not boolean', { useMetric: 'yes' }],
     ['bad date', { onboardingCompletedAt: 'yesterday' }],
     ['unknown field', { weightUnit: 'kg' }],
-    ['unknown sex', { sex: 'other' }],
+    ['unknown sex', { sex: 'nonbinary' }],
+    ['sex wrong case', { sex: 'Other' }],
     ['sex not a string', { sex: 1 }],
     ['birthDate with time', { birthDate: '1990-05-20T00:00:00Z' }],
     ['birthDate wrong format', { birthDate: '20.05.1990' }],
