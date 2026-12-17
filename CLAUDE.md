@@ -85,7 +85,7 @@ All routes prefixed with `/api/v1`. All routes require JWT auth except those mar
 
 ### Users
 - `GET /users/me` — Current user profile, incl. `trainingProfile` (`null` if never set), `paywallCohort` (`legacy|new|null`) and `access` (`full|locked`) — see Subscriptions
-- `PUT /users/me/training-profile` — Onboarding answers, full replace (omitted → `null`, `goals` → `[]`). `goals` ≤2 unique of `gainMuscle|getStronger|loseWeight` (primary first), `level` `beginner|intermediate|advanced`, `equipment` `fullGym|dumbbells|bodyweight`, `daysPerWeek` 2–6, `useMetric`, `starterProgramId`, `onboardingCompletedAt`. Exposed to AI connectors as MCP `get_training_profile` and `GET /training-profile` (scope `history:read`)
+- `PUT /users/me/training-profile` — Onboarding answers, full replace (omitted → `null`, `goals` → `[]`). `goals` ≤2 unique of `gainMuscle|getStronger|loseWeight` (primary first), `level` `beginner|intermediate|advanced`, `equipment` `fullGym|dumbbells|bodyweight`, `daysPerWeek` 2–6, `useMetric`, `starterProgramId`, `onboardingCompletedAt`, and the optional "About you" step: `sex` `female|male`, `birthDate` day-only `yyyy-MM-dd` (Postgres `date`, returned the same way; not in the future, ≤120 years ago), `heightCm` 100–250 with ≤1 decimal. Exposed to AI connectors (plus a computed `age`) as MCP `get_training_profile` and `GET /training-profile` (scope `history:read`)
 - `PUT /users/me/pro` — App reports subscription state (first-party JWT only). For `new`-cohort accounts the Adapty webhook wins — see Subscriptions
 - `PUT /users/me/paywall-cohort` — `{cohort: "legacy"|"new"}`, one-way (see Subscriptions)
 

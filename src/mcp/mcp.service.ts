@@ -231,7 +231,9 @@ export class McpService {
         return this.customExercises.remove(userId, args.id);
       }
       case 'get_training_profile':
-        return { trainingProfile: await this.trainingProfiles.get(userId) };
+        return {
+          trainingProfile: await this.trainingProfiles.getForConnector(userId),
+        };
       case 'list_routines':
         return this.routines.list(userId);
       case 'get_routine': {
