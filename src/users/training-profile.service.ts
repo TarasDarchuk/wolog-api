@@ -61,7 +61,12 @@ export class TrainingProfileService {
     };
   }
 
-  /** Full replace — omitted fields are cleared. */
+  /**
+   * Full replace — omitted fields are cleared — except the About-you fields
+   * (sex, birthDate, heightCm): there an omitted key keeps the stored value
+   * and only an explicit null clears it. Older app versions don't know these
+   * keys, so their full-replace PUT must not wipe them.
+   */
   async replace(userId: string, dto: TrainingProfileDto) {
     const data = {
       goals: dto.goals ?? [],
@@ -73,9 +78,13 @@ export class TrainingProfileService {
       onboardingCompletedAt: dto.onboardingCompletedAt
         ? new Date(dto.onboardingCompletedAt)
         : null,
-      sex: dto.sex ?? null,
-      birthDate: dto.birthDate ? new Date(`${dto.birthDate}T00:00:00Z`) : null,
-      heightCm: dto.heightCm ?? null,
+      ...(dto.sex !== undefined && { sex: dto.sex }),
+      ...(dto.birthDate !== undefined && {
+        birthDate: dto.birthDate
+          ? new Date(`${dto.birthDate}T00:00:00Z`)
+          : null,
+      }),
+      ...(dto.heightCm !== undefined && { heightCm: dto.heightCm }),
     };
     const row = await this.prisma.trainingProfile.upsert({
       where: { userId },

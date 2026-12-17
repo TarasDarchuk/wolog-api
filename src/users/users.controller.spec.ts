@@ -238,14 +238,111 @@ describe('UsersController — training profile (HTTP)', () => {
       useMetric: null,
       starterProgramId: null,
       onboardingCompletedAt: null,
-      sex: null,
-      birthDate: null,
-      heightCm: null,
     });
     expect((await getMe()).body.trainingProfile).toMatchObject({
       goals: [],
       level: 'advanced',
       equipment: null,
+    });
+  });
+
+  describe('About-you fields: omitted key keeps, null clears', () => {
+    const ABOUT_YOU = {
+      sex: 'female',
+      birthDate: '1990-05-20',
+      heightCm: 172.5,
+    };
+    const {
+      sex: _s,
+      birthDate: _b,
+      heightCm: _h,
+      ...OLD_CLIENT_PROFILE
+    } = FULL_PROFILE;
+
+    it('a PUT without the keys (older app) keeps the stored values', async () => {
+      await put(FULL_PROFILE).expect(200);
+
+      const res = await put({
+        ...OLD_CLIENT_PROFILE,
+        level: 'advanced',
+      }).expect(200);
+
+      expect(res.body).toMatchObject({ ...ABOUT_YOU, level: 'advanced' });
+      expect((await getMe()).body.trainingProfile).toMatchObject(ABOUT_YOU);
+      expect(profiles.get(USER_ID)!.birthDate).toEqual(
+        new Date('1990-05-20T00:00:00.000Z'),
+      );
+    });
+
+    it('an empty body keeps them too, while other fields are cleared', async () => {
+      await put(FULL_PROFILE).expect(200);
+      const res = await put({}).expect(200);
+      expect(res.body).toMatchObject({ ...ABOUT_YOU, goals: [], level: null });
+    });
+
+    it('explicit nulls clear them', async () => {
+      await put(FULL_PROFILE).expect(200);
+
+      const res = await put({
+        ...OLD_CLIENT_PROFILE,
+        sex: null,
+        birthDate: null,
+        heightCm: null,
+      }).expect(200);
+
+      expect(res.body).toMatchObject({
+        sex: null,
+        birthDate: null,
+        heightCm: null,
+      });
+      expect(profiles.get(USER_ID)!.birthDate).toBeNull();
+    });
+
+    it('clears one and keeps the others', async () => {
+      await put(FULL_PROFILE).expect(200);
+      const res = await put({ heightCm: null }).expect(200);
+      expect(res.body).toMatchObject({
+        sex: 'female',
+        birthDate: '1990-05-20',
+        heightCm: null,
+      });
+    });
+
+    it('new values update them', async () => {
+      await put(FULL_PROFILE).expect(200);
+
+      const res = await put({
+        sex: 'male',
+        birthDate: '1985-01-31',
+        heightCm: 180,
+      }).expect(200);
+
+      expect(res.body).toMatchObject({
+        sex: 'male',
+        birthDate: '1985-01-31',
+        heightCm: 180,
+      });
+      expect((await getMe()).body.trainingProfile).toMatchObject({
+        sex: 'male',
+        birthDate: '1985-01-31',
+        heightCm: 180,
+      });
+    });
+
+    it('omits them from the write when absent, sends null when null', async () => {
+      await put({ level: 'beginner' }).expect(200);
+      const first = prisma.trainingProfile.upsert.mock.calls[0][0];
+      expect(first.update).not.toHaveProperty('sex');
+      expect(first.update).not.toHaveProperty('birthDate');
+      expect(first.update).not.toHaveProperty('heightCm');
+
+      await put({ sex: null, birthDate: null, heightCm: null }).expect(200);
+      const second = prisma.trainingProfile.upsert.mock.calls[1][0];
+      expect(second.update).toMatchObject({
+        sex: null,
+        birthDate: null,
+        heightCm: null,
+      });
     });
   });
 

@@ -73,7 +73,8 @@ function IsBirthDate(options?: ValidationOptions) {
 
 /**
  * Full replace: every field is optional and an omitted field is stored as
- * null (`goals` as []). `@IsOptional` also lets explicit nulls through.
+ * null (`goals` as []), except sex/birthDate/heightCm, where an omitted key
+ * keeps the stored value. `@IsOptional` also lets explicit nulls through.
  */
 export class TrainingProfileDto {
   /** Ordered, primary goal first. */
@@ -113,6 +114,8 @@ export class TrainingProfileDto {
   onboardingCompletedAt?: string | null;
 
   // ─── "About you" step ───
+  // Not full replace: an omitted key keeps the stored value, null clears it
+  // (older app versions don't send these keys).
 
   @IsOptional()
   @IsIn(SEXES)
