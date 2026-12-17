@@ -85,6 +85,25 @@ describe('TrainingProfileController (connector HTTP)', () => {
     );
   });
 
+  it('returns About-you fields and age to the connector', async () => {
+    prisma.trainingProfile.findUnique.mockResolvedValue({
+      goals: [],
+      sex: 'female',
+      birthDate: new Date('1995-03-04T00:00:00.000Z'),
+      heightCm: 165,
+      updatedAt: new Date(NOW),
+    });
+
+    const res = await get('wlga_history').expect(200);
+
+    expect(res.body.trainingProfile).toMatchObject({
+      sex: 'female',
+      birthDate: '1995-03-04',
+      heightCm: 165,
+      age: expect.any(Number),
+    });
+  });
+
   it('returns trainingProfile: null when never set', async () => {
     prisma.trainingProfile.findUnique.mockResolvedValue(null);
     const res = await get('wlga_history').expect(200);

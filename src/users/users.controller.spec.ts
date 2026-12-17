@@ -12,7 +12,11 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
 import { UsersController } from './users.controller';
-import { TrainingProfileService } from './training-profile.service';
+import {
+  ageFromBirthDate,
+  TrainingProfileService,
+} from './training-profile.service';
+import { isValidBirthDate } from './dto/training-profile.dto';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { AdaptyApiService } from '../subscriptions/adapty-api.service';
 import { AuthService } from '../auth/auth.service';
@@ -37,6 +41,9 @@ const FULL_PROFILE = {
   useMetric: false,
   starterProgramId: 'beginner-full-body',
   onboardingCompletedAt: '2026-10-08T10:00:00.000Z',
+  sex: 'female',
+  birthDate: '1990-05-20',
+  heightCm: 172.5,
 };
 
 /**
@@ -205,6 +212,19 @@ describe('UsersController — training profile (HTTP)', () => {
     );
   });
 
+  it('stores birthDate as a UTC-midnight Date and returns it as yyyy-MM-dd', async () => {
+    const putRes = await put(FULL_PROFILE).expect(200);
+    expect(profiles.get(USER_ID)!.birthDate).toEqual(
+      new Date('1990-05-20T00:00:00.000Z'),
+    );
+    expect(putRes.body.birthDate).toBe('1990-05-20');
+    expect((await getMe()).body.trainingProfile).toMatchObject({
+      sex: 'female',
+      birthDate: '1990-05-20',
+      heightCm: 172.5,
+    });
+  });
+
   it('full replace: omitted fields become null (goals → [])', async () => {
     await put(FULL_PROFILE).expect(200);
 
@@ -218,6 +238,9 @@ describe('UsersController — training profile (HTTP)', () => {
       useMetric: null,
       starterProgramId: null,
       onboardingCompletedAt: null,
+      sex: null,
+      birthDate: null,
+      heightCm: null,
     });
     expect((await getMe()).body.trainingProfile).toMatchObject({
       goals: [],
@@ -236,7 +259,19 @@ describe('UsersController — training profile (HTTP)', () => {
       useMetric: null,
       starterProgramId: null,
       onboardingCompletedAt: null,
+      sex: null,
+      birthDate: null,
+      heightCm: null,
     }).expect(200);
+  });
+
+  it('accepts the About-you edges', async () => {
+    await put({ sex: 'male', heightCm: 100 }).expect(200);
+    await put({ heightCm: 250 }).expect(200);
+    await put({ heightCm: 180 }).expect(200);
+    await put({ birthDate: '2000-02-29' }).expect(200);
+    const today = new Date().toISOString().slice(0, 10);
+    await put({ birthDate: today }).expect(200);
   });
 
   it.each([
@@ -252,6 +287,21 @@ describe('UsersController — training profile (HTTP)', () => {
     ['useMetric not boolean', { useMetric: 'yes' }],
     ['bad date', { onboardingCompletedAt: 'yesterday' }],
     ['unknown field', { weightUnit: 'kg' }],
+    ['unknown sex', { sex: 'other' }],
+    ['sex not a string', { sex: 1 }],
+    ['birthDate with time', { birthDate: '1990-05-20T00:00:00Z' }],
+    ['birthDate wrong format', { birthDate: '20.05.1990' }],
+    ['birthDate unpadded', { birthDate: '1990-5-20' }],
+    ['birthDate not a real day', { birthDate: '1990-02-30' }],
+    ['birthDate not a leap year', { birthDate: '2001-02-29' }],
+    ['birthDate month 13', { birthDate: '1990-13-01' }],
+    ['birthDate in the future', { birthDate: '2999-01-01' }],
+    ['birthDate over 120 years ago', { birthDate: '1850-01-01' }],
+    ['birthDate a number', { birthDate: 19900520 }],
+    ['height too small', { heightCm: 99.9 }],
+    ['height too large', { heightCm: 250.1 }],
+    ['height two decimals', { heightCm: 172.55 }],
+    ['height a string', { heightCm: '172' }],
   ])('400 on %s', async (_name, body) => {
     await put(body).expect(400);
     expect(prisma.trainingProfile.upsert).not.toHaveBeenCalled();
@@ -281,6 +331,27 @@ describe('UsersController — training profile (HTTP)', () => {
   });
 });
 
+describe('isValidBirthDate / ageFromBirthDate', () => {
+  const now = new Date('2026-12-17T12:00:00.000Z');
+
+  it('allows "today" in UTC+14 but not the day after', () => {
+    expect(isValidBirthDate('2026-12-18', now)).toBe(true);
+    expect(isValidBirthDate('2026-12-19', now)).toBe(false);
+  });
+
+  it('allows exactly 120 years ago, not a day earlier', () => {
+    expect(isValidBirthDate('1906-12-17', now)).toBe(true);
+    expect(isValidBirthDate('1906-12-16', now)).toBe(false);
+  });
+
+  it('counts whole years, birthday inclusive', () => {
+    expect(ageFromBirthDate('1990-12-17', now)).toBe(36);
+    expect(ageFromBirthDate('1990-12-18', now)).toBe(35);
+    expect(ageFromBirthDate('1991-01-01', now)).toBe(35);
+    expect(ageFromBirthDate('1990-06-01', now)).toBe(36);
+  });
+});
+
 describe('TrainingProfile schema', () => {
   // Account deletion is `prisma.user.delete`; the profile goes with it via
   // the FK cascade (also verified against Postgres for the migration).
@@ -303,5 +374,20 @@ describe('TrainingProfile schema', () => {
     expect(migration).toMatch(
       /FOREIGN KEY \("userId"\) REFERENCES "User"\("id"\) ON DELETE CASCADE/,
     );
+  });
+
+  it('adds the About-you columns to the same row (deleted with it)', () => {
+    const migration = readFileSync(
+      join(
+        __dirname,
+        '../../prisma/migrations/20261217120000_training_profile_about_you/migration.sql',
+      ),
+      'utf8',
+    );
+    expect(migration).toMatch(/ALTER TABLE "TrainingProfile"/);
+    expect(migration).toMatch(/"birthDate" DATE/);
+    expect(migration).toMatch(/"heightCm" DOUBLE PRECISION/);
+    expect(migration).toMatch(/"sex" TEXT/);
+    expect(migration).not.toMatch(/CREATE TABLE|REFERENCES/);
   });
 });

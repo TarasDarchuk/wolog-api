@@ -230,7 +230,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'get_training_profile',
     description:
-      "Read the user's training profile from app onboarding: goals (ordered, primary first; gainMuscle | getStronger | loseWeight), level (beginner | intermediate | advanced), equipment (fullGym | dumbbells | bodyweight), daysPerWeek (2–6), useMetric, starterProgramId (bundled starter program they installed) and onboardingCompletedAt. Any field may be null and trainingProfile itself is null if the user never completed onboarding. useMetric is only the app's display preference — tool inputs and outputs are always kg. Use it to choose split, volume, exercise selection and weekly frequency.",
+      'Read the user\'s training profile from app onboarding: goals (ordered, primary first; gainMuscle | getStronger | loseWeight), level (beginner | intermediate | advanced), equipment (fullGym | dumbbells | bodyweight), daysPerWeek (2–6), useMetric, starterProgramId (bundled starter program they installed), onboardingCompletedAt, and the optional "About you" answers: sex (female | male), birthDate (yyyy-MM-dd) with the computed age in whole years, and heightCm. Any field may be null and trainingProfile itself is null if the user never completed onboarding. useMetric is only the app\'s display preference — tool inputs and outputs are always kg. Use it to choose split, volume, exercise selection and weekly frequency.',
     inputSchema: {
       type: 'object',
       properties: {},

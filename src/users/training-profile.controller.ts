@@ -19,6 +19,8 @@ export class TrainingProfileController {
 
   @Get()
   async get(@CurrentUser('id') userId: string) {
-    return { trainingProfile: await this.trainingProfiles.get(userId) };
+    return {
+      trainingProfile: await this.trainingProfiles.getForConnector(userId),
+    };
   }
 }

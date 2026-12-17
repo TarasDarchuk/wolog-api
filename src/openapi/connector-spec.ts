@@ -617,7 +617,7 @@ export function buildConnectorOpenApiSpec(publicBaseUrl: string) {
         get: {
           operationId: 'getTrainingProfile',
           summary:
-            'Onboarding answers: goals (primary first), level, equipment, days per week. trainingProfile and any field may be null. Read before designing routines or programs.',
+            'Onboarding answers: goals (primary first), level, equipment, days per week, and optional sex, birth date (with computed age) and height. trainingProfile and any field may be null. Read before designing routines or programs.',
           responses: {
             '200': {
               description: 'The training profile',
@@ -669,6 +669,25 @@ export function buildConnectorOpenApiSpec(publicBaseUrl: string) {
                           onboardingCompletedAt: {
                             type: ['string', 'null'],
                             format: 'date-time',
+                          },
+                          sex: {
+                            type: ['string', 'null'],
+                            enum: ['female', 'male', null],
+                          },
+                          birthDate: {
+                            type: ['string', 'null'],
+                            format: 'date',
+                            description: 'Day only, yyyy-MM-dd',
+                          },
+                          age: {
+                            type: ['integer', 'null'],
+                            description:
+                              'Whole years, computed from birthDate (null without it)',
+                          },
+                          heightCm: {
+                            type: ['number', 'null'],
+                            minimum: 100,
+                            maximum: 250,
                           },
                           updatedAt: { type: 'string', format: 'date-time' },
                         },
