@@ -6,6 +6,7 @@ import { WorkoutPhotoPushDto, WorkoutPushDto } from '../dto/sync-push.dto.js';
 import { PushResult } from '../interfaces/push-result.interface.js';
 import { StorageService, photoKeys } from '../../storage/storage.service.js';
 import { pullPage } from '../helpers/pull-page.js';
+import { findMissingExerciseIds } from '../helpers/missing-exercises.js';
 
 type ExistingWorkout = { id: string; userId: string; updatedAt: Date };
 type ChildOwner = { workoutId?: string; userId?: string };
@@ -28,10 +29,15 @@ export class WorkoutSyncService {
     // client sends them uppercase, hence the lowercase keys.
     let existingById: Map<string, ExistingWorkout>;
     let childOwners: Map<string, ChildOwner>;
+    let missingExercises: Set<string>;
     try {
-      [existingById, childOwners] = await Promise.all([
+      [existingById, childOwners, missingExercises] = await Promise.all([
         this.loadExisting(workouts),
         this.loadChildOwners(workouts),
+        findMissingExerciseIds(
+          this.prisma,
+          workouts.flatMap((w) => w.exercises.map((we) => we.exerciseId)),
+        ),
       ]);
     } catch (error) {
       this.logger.error(
@@ -65,6 +71,21 @@ export class WorkoutSyncService {
         // download the workout again.
         if (existing && existing.updatedAt >= clientUpdatedAt) {
           result.accepted.push(workout.id);
+          continue;
+        }
+
+        const missing = [
+          ...new Set(
+            workout.exercises
+              .map((we) => we.exerciseId.toLowerCase())
+              .filter((id) => missingExercises.has(id)),
+          ),
+        ];
+        if (missing.length) {
+          this.logger.warn(
+            `Workout ${workout.id} references missing exercises ${missing.join(', ')}`,
+          );
+          result.rejected.push({ id: workout.id, reason: 'missing_exercise' });
           continue;
         }
 

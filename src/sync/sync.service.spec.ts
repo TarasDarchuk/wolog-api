@@ -211,6 +211,28 @@ describe('SyncService', () => {
       ]);
     });
 
+    it('keeps deleted exercises that workouts or routines still use', async () => {
+      await service.purge(USER_ID);
+
+      expect(prisma.exercise.deleteMany).toHaveBeenCalledWith({
+        where: {
+          userId: USER_ID,
+          deletedAt: { lt: expect.any(Date) },
+          workoutExercises: { none: {} },
+          templateExercises: { none: {} },
+        },
+      });
+      // Purged workouts and routines first, so their references do not keep it.
+      const exerciseOrder =
+        prisma.exercise.deleteMany.mock.invocationCallOrder[0];
+      expect(
+        prisma.workout.deleteMany.mock.invocationCallOrder[0],
+      ).toBeLessThan(exerciseOrder);
+      expect(
+        prisma.workoutTemplate.deleteMany.mock.invocationCallOrder[0],
+      ).toBeLessThan(exerciseOrder);
+    });
+
     it('does not touch storage when no photos are purged', async () => {
       await service.purge(USER_ID);
 

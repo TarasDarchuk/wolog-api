@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { findMissingExerciseIds } from '../helpers/missing-exercises.js';
 import {
   TemplateExercisePushDto,
   TemplatePushDto,
@@ -54,6 +55,23 @@ export class TemplateSyncService {
         } else if (existing && existing.updatedAt > clientUpdatedAt) {
           // Legacy clients: last-write-wins against the client clock
           result.rejected.push({ id: template.id, reason: 'server_newer' });
+          continue;
+        }
+
+        const missing = await findMissingExerciseIds(this.prisma, [
+          ...[
+            ...(template.supersets ?? []),
+            ...template.items.flatMap((i) => (i.superset ? [i.superset] : [])),
+          ].flatMap((ss) => (ss.exercises ?? []).map((e) => e.exerciseId)),
+          ...template.items.flatMap((i) =>
+            i.exercise ? [i.exercise.exerciseId] : [],
+          ),
+        ]);
+        if (missing.size) {
+          this.logger.warn(
+            `Template ${template.id} references missing exercises ${[...missing].join(', ')}`,
+          );
+          result.rejected.push({ id: template.id, reason: 'missing_exercise' });
           continue;
         }
 

@@ -14,7 +14,10 @@ import { cohortToApi } from '../subscriptions/subscriptions.service.js';
 import { v4 as uuidv4 } from 'uuid';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StorageService, photoPrefix } from '../storage/storage.service.js';
-import { TRAINING_PROFILE_SELECT } from '../users/training-profile.service.js';
+import {
+  TRAINING_PROFILE_SELECT,
+  toApiTrainingProfile,
+} from '../users/training-profile.service.js';
 import {
   AppleAuthDto,
   GoogleAuthDto,
@@ -303,7 +306,7 @@ export class AuthService {
       ...user,
       paywallCohort: cohortToApi(user.paywallCohort),
       access: computeAccess(user),
-      trainingProfile: user.trainingProfile ?? null,
+      trainingProfile: toApiTrainingProfile(user.trainingProfile),
       hasApple: !!user.appleUserId,
       hasGoogle: !!user.googleUserId,
       appleUserId: undefined,

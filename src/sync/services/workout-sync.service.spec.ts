@@ -49,6 +49,10 @@ describe('WorkoutSyncService', () => {
     prisma.workoutExercise.findMany.mockResolvedValue([]);
     prisma.exerciseSet.findMany.mockResolvedValue([]);
     prisma.workoutSuperset.findMany.mockResolvedValue([]);
+    // Every referenced exercise exists
+    prisma.exercise.findMany.mockImplementation(async (args: any) =>
+      args.where.id.in.map((id: string) => ({ id })),
+    );
   });
 
   // ─── Push: child ids owned by another workout ──────────────────────────
@@ -287,6 +291,40 @@ describe('WorkoutSyncService', () => {
           }),
         }),
       );
+    });
+
+    it('rejects a workout using a missing exercise as missing_exercise without writing', async () => {
+      const ok = makeWorkoutPushDto({
+        id: 'workout-2',
+        exercises: [{ id: 'we-2', exerciseId: 'EX-2', sortOrder: 0, sets: [] }],
+      });
+      prisma.exercise.findMany.mockResolvedValue([{ id: 'ex-2' }]);
+      prisma.workout.upsert.mockResolvedValue({});
+      prisma.workoutExercise.createMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.push(USER_ID, [makeWorkoutPushDto(), ok]);
+
+      expect(prisma.exercise.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.exercise.findMany).toHaveBeenCalledWith({
+        where: { id: { in: ['ex-1', 'ex-2'] } },
+        select: { id: true },
+      });
+      expect(result.rejected).toEqual([
+        { id: 'workout-1', reason: 'missing_exercise' },
+      ]);
+      expect(result.accepted).toEqual(['workout-2']);
+      expect(prisma.workout.upsert).toHaveBeenCalledTimes(1);
+    });
+
+    it('accepts a re-push of the same version even if an exercise is gone', async () => {
+      prisma.exercise.findMany.mockResolvedValue([]);
+      prisma.workout.findMany.mockResolvedValue([
+        makeExistingWorkout({ updatedAt: new Date(NOW) }),
+      ]);
+
+      const result = await service.push(USER_ID, [makeWorkoutPushDto()]);
+
+      expect(result.accepted).toEqual(['workout-1']);
     });
 
     it('rejects with error on exception', async () => {

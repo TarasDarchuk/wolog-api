@@ -85,7 +85,7 @@ All routes prefixed with `/api/v1`. All routes require JWT auth except those mar
 
 ### Users
 - `GET /users/me` — Current user profile, incl. `trainingProfile` (`null` if never set), `paywallCohort` (`legacy|new|null`) and `access` (`full|locked`) — see Subscriptions
-- `PUT /users/me/training-profile` — Onboarding answers, full replace (omitted → `null`, `goals` → `[]`). `goals` ≤2 unique of `gainMuscle|getStronger|loseWeight` (primary first), `level` `beginner|intermediate|advanced`, `equipment` `fullGym|dumbbells|bodyweight`, `daysPerWeek` 2–6, `useMetric`, `starterProgramId`, `onboardingCompletedAt`. Exposed to AI connectors as MCP `get_training_profile` and `GET /training-profile` (scope `history:read`)
+- `PUT /users/me/training-profile` — Onboarding answers, full replace (omitted → `null`, `goals` → `[]`). `goals` ≤2 unique of `gainMuscle|getStronger|loseWeight` (primary first), `level` `beginner|intermediate|advanced`, `equipment` `fullGym|dumbbells|bodyweight`, `daysPerWeek` 2–6, `useMetric`, `starterProgramId`, `onboardingCompletedAt`, and the optional "About you" step: `sex` `female|male|other`, `birthDate` day-only `yyyy-MM-dd` (Postgres `date`, returned the same way; not in the future, ≤120 years ago), `heightCm` 100–250 with ≤1 decimal. These three are **not** full replace: an omitted key keeps the stored value, explicit `null` clears it (older app versions don't send them; the current app always sends all three). Exposed to AI connectors (plus a computed `age`) as MCP `get_training_profile` and `GET /training-profile` (scope `history:read`)
 - `PUT /users/me/pro` — App reports subscription state (first-party JWT only). For `new`-cohort accounts the Adapty webhook wins — see Subscriptions
 - `PUT /users/me/paywall-cohort` — `{cohort: "legacy"|"new"}`, one-way (see Subscriptions)
 
@@ -140,7 +140,7 @@ Lets Claude (remote MCP at `/mcp`) and ChatGPT (GPT Action via `/openapi.json`) 
 - **Per-user rate limiting**: `UserThrottlerGuard` keys on the user id (app JWT or connector token, resolved before the controller guard), falling back to client IP (`trust proxy` = 1 for Railway; for the web app's BFF, the `X-Wolog-Client-IP` it forwards with `BFF_SHARED_SECRET`). AI-connector traffic comes from shared provider IPs, so IP keys would throttle users against each other.
 - **Atomic aggregates**: Workout + children (exercises, sets, supersets) sync as one unit in a transaction. On update, children are deleted and re-inserted.
 - **Last-write-wins**: `updatedAt` comparison. Server-newer entities are rejected back to client.
-- **Soft deletes**: Top-level entities (Workout, Exercise, WorkoutTemplate, BodyMeasurement) have `deletedAt`. Children cascade-delete with their parent.
+- **Soft deletes**: Top-level entities (Workout, Exercise, WorkoutTemplate, BodyMeasurement) have `deletedAt`. Children cascade-delete with their parent. `POST /sync/purge` hard-deletes soft-deleted rows older than 5 days, but never an exercise a workout or routine still references (`Exercise` → `WorkoutExercise`/`TemplateExercise` is `onDelete: Cascade`, so that would wipe their history). A workout/routine push referencing an exercise id with no row is rejected as `missing_exercise` (the app re-pushes the exercise, then the workout).
 - **Seeded exercises**: `userId = null` means seeded (bundled in app). `userId` set means custom. Only custom exercises sync.
 - **Refresh token rotation**: Each refresh issues a new token and revokes the old one. Tokens are bcrypt-hashed in DB.
 - **Google auth**: Code exists but is gated — returns 401 if `GOOGLE_CLIENT_ID` env var is not set.
@@ -159,8 +159,8 @@ All IDs are client-generated UUIDs. All syncable entities have `updatedAt` + `de
 
 ## Deployment
 
-- **Railway**: Auto-deploys from `main` branch
-- **URL**: `https://wolog-api-local.up.railway.app`
+- **Railway**: project `Wolog`, service `wolog-api`. Environment `production` auto-deploys from `main`; `development` deploys from the `development` branch
+- **URL**: production `https://api.wolog.app` (Railway domain `wolog-api-production.up.railway.app`); development `https://wolog-api-local.up.railway.app`
 - **Dockerfile**: Multi-stage build → `prisma migrate deploy` → `node dist/src/main.js`
 - Seed runs separately (one-time via adding `node prisma/seed.mjs` to Dockerfile CMD, then removing)
 
@@ -183,6 +183,7 @@ See `.env.example`. Required for production:
 - `CONNECTOR_ACCESS_TTL_MINUTES` / `CONNECTOR_REFRESH_TTL_DAYS` — Connector token lifetimes (60 / 30)
 - `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` — workout photo bucket (Railway bucket service `workout-photos`; set as `${{workout-photos.*}}` references). Without them photo endpoints return 503. Read once at startup: after resetting the bucket credentials, **redeploy wolog-api**, or presigned uploads keep failing with 403 (Oct 2026: a week of stranded photo uploads). An hourly probe (`StorageService.probeUploads`) does a real presigned PUT and logs an error if it fails
 - `TELEGRAM_ALERT_BOT_TOKEN`, `TELEGRAM_ALERT_CHAT_ID` — optional. Every error-level log (unhandled 5xx, failed sync pushes, S3 failures, the upload probe) is forwarded to this Telegram chat by `AlertingLogger` (deduplicated per 30 min, max 20/hour)
+  - **External uptime monitor** (`.github/workflows/uptime.yml` + `scripts/uptime-check.sh`): GitHub Actions every 5 min checks `/api/v1/health` (DB), MCP metadata and `wolog.app`, outside Railway (Dec 2026: an unpaid Railway invoice stopped everything for 4 days unnoticed). Same chat, via the repo secrets `TELEGRAM_ALERT_BOT_TOKEN`/`TELEGRAM_ALERT_CHAT_ID`: 🔴 on first failure (3 attempts), reminder every 2 h, ✅ on recovery, 🟢 weekly heartbeat. State in the Actions cache. Test: run the workflow manually with `test_alert`
 - `ADAPTY_WEBHOOK_SECRET` — must equal the Adapty dashboard webhook "Authorization header value". One webhook per server: sandbox → dev, production → prod. Unset → the webhook answers 401
 - `ADAPTY_SECRET_KEY` — Adapty secret API key (App Settings → General → API keys) for the server API that verifies `isPro: true` claims. Optional: unset → the app's claim is trusted (warning logged)
 - `BFF_SHARED_SECRET` — Shared with the web app (my.wolog.app). Its server-side calls send `X-Wolog-Bff-Secret` + `X-Wolog-Client-IP`, and the rate limiter keys anonymous web traffic on that IP instead of the BFF's

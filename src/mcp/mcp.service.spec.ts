@@ -364,6 +364,44 @@ describe('McpService — get_training_profile', () => {
     );
   });
 
+  it('returns About-you fields with birthDate as a day and a computed age', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-17T12:00:00.000Z') });
+    try {
+      prisma.trainingProfile.findUnique.mockResolvedValue({
+        goals: [],
+        level: null,
+        sex: 'male',
+        birthDate: new Date('1990-12-18T00:00:00.000Z'),
+        heightCm: 181.5,
+        updatedAt: new Date(NOW),
+      });
+
+      const res = await call(['history:read']);
+
+      expect(JSON.parse(res.text).trainingProfile).toMatchObject({
+        sex: 'male',
+        birthDate: '1990-12-18',
+        age: 35,
+        heightCm: 181.5,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('returns age: null without a birthDate', async () => {
+    prisma.trainingProfile.findUnique.mockResolvedValue({
+      goals: [],
+      birthDate: null,
+      updatedAt: new Date(NOW),
+    });
+    const res = await call(['history:read']);
+    expect(JSON.parse(res.text).trainingProfile).toMatchObject({
+      birthDate: null,
+      age: null,
+    });
+  });
+
   it('returns trainingProfile: null when never set', async () => {
     prisma.trainingProfile.findUnique.mockResolvedValue(null);
     const res = await call(['history:read']);
