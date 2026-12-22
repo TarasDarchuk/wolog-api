@@ -119,12 +119,20 @@ export class SyncService {
           where: deletedBefore,
         });
 
-        const { count: exerciseCount } = await tx.exercise.deleteMany({
+        const { count: templateCount } = await tx.workoutTemplate.deleteMany({
           where: deletedBefore,
         });
 
-        const { count: templateCount } = await tx.workoutTemplate.deleteMany({
-          where: deletedBefore,
+        // A deleted custom exercise stays while a workout or routine still uses
+        // it: the delete would cascade into their history, and the app keeps
+        // such exercises (and re-pushes those workouts). Runs after the
+        // workouts and routines above, so their own references are gone.
+        const { count: exerciseCount } = await tx.exercise.deleteMany({
+          where: {
+            ...deletedBefore,
+            workoutExercises: { none: {} },
+            templateExercises: { none: {} },
+          },
         });
 
         const { count: folderCount } = await tx.routineFolder.deleteMany({

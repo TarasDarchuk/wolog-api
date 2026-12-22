@@ -19,7 +19,9 @@ describe('TemplateSyncService', () => {
     prisma = createMockPrismaService();
     service = new TemplateSyncService(prisma as any);
     // Default stubs for all create/delete calls inside transaction
-    prisma.workoutTemplate.upsert.mockResolvedValue({ updatedAt: new Date(NOW) });
+    prisma.workoutTemplate.upsert.mockResolvedValue({
+      updatedAt: new Date(NOW),
+    });
     prisma.templateItem.create.mockResolvedValue({});
     prisma.templateExercise.create.mockResolvedValue({});
     prisma.templateExercise.findUnique.mockResolvedValue(null);
@@ -28,6 +30,9 @@ describe('TemplateSyncService', () => {
     prisma.templateSet.findMany.mockResolvedValue([]);
     prisma.templateSuperset.create.mockResolvedValue({});
     prisma.templateSet.deleteMany.mockResolvedValue({ count: 0 });
+    prisma.exercise.findMany.mockImplementation(async (args: any) =>
+      args.where.id.in.map((id: string) => ({ id })),
+    );
     prisma.templateExercise.deleteMany.mockResolvedValue({ count: 0 });
     prisma.templateItem.deleteMany.mockResolvedValue({ count: 0 });
     prisma.templateSuperset.deleteMany.mockResolvedValue({ count: 0 });
@@ -105,6 +110,18 @@ describe('TemplateSyncService', () => {
       );
     });
 
+    it('rejects a template using a missing exercise as missing_exercise without writing', async () => {
+      prisma.workoutTemplate.findUnique.mockResolvedValue(null);
+      prisma.exercise.findMany.mockResolvedValue([]);
+
+      const result = await service.push(USER_ID, [makeTemplatePushDto()]);
+
+      expect(result.rejected).toEqual([
+        { id: 'template-1', reason: 'missing_exercise' },
+      ]);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
     it('rejects with error on exception', async () => {
       prisma.workoutTemplate.findUnique.mockRejectedValue(
         new Error('DB error'),
@@ -112,9 +129,7 @@ describe('TemplateSyncService', () => {
 
       const result = await service.push(USER_ID, [makeTemplatePushDto()]);
 
-      expect(result.rejected).toEqual([
-        { id: 'template-1', reason: 'error' },
-      ]);
+      expect(result.rejected).toEqual([{ id: 'template-1', reason: 'error' }]);
     });
 
     it('writes folderId when provided', async () => {
@@ -430,7 +445,10 @@ describe('TemplateSyncService', () => {
 
       const result = await service.push(USER_ID, [
         // Client clock is even later — must not matter
-        makeTemplatePushDto({ baseUpdatedAt: BASE, updatedAt: '2030-01-01T00:00:00.000Z' }),
+        makeTemplatePushDto({
+          baseUpdatedAt: BASE,
+          updatedAt: '2030-01-01T00:00:00.000Z',
+        }),
       ]);
 
       expect(result.accepted).toEqual([]);
@@ -488,7 +506,9 @@ describe('TemplateSyncService', () => {
     it('compares with millisecond precision', async () => {
       // Same second, server 1ms later than base → conflict
       prisma.workoutTemplate.findUnique.mockResolvedValue(
-        makeExistingTemplate({ updatedAt: new Date('2025-06-01T12:00:00.124Z') }),
+        makeExistingTemplate({
+          updatedAt: new Date('2025-06-01T12:00:00.124Z'),
+        }),
       );
       const conflict = await service.push(USER_ID, [
         makeTemplatePushDto({ baseUpdatedAt: BASE }),
@@ -509,7 +529,10 @@ describe('TemplateSyncService', () => {
 
     it('still rejects forbidden before the conflict check', async () => {
       prisma.workoutTemplate.findUnique.mockResolvedValue(
-        makeExistingTemplate({ userId: OTHER_USER_ID, updatedAt: new Date(FUTURE) }),
+        makeExistingTemplate({
+          userId: OTHER_USER_ID,
+          updatedAt: new Date(FUTURE),
+        }),
       );
 
       const result = await service.push(USER_ID, [
@@ -589,7 +612,8 @@ describe('TemplateSyncService', () => {
 
     it('detects hasMore with limit+1 trick', async () => {
       const records = Array.from({ length: 3 }, (_, i) =>
-        makeExistingTemplate({ id: `t-${i}`,
+        makeExistingTemplate({
+          id: `t-${i}`,
           updatedAt: new Date(Date.UTC(2026, 0, 1 + i)),
         }),
       );

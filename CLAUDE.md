@@ -140,7 +140,7 @@ Lets Claude (remote MCP at `/mcp`) and ChatGPT (GPT Action via `/openapi.json`) 
 - **Per-user rate limiting**: `UserThrottlerGuard` keys on the user id (app JWT or connector token, resolved before the controller guard), falling back to client IP (`trust proxy` = 1 for Railway; for the web app's BFF, the `X-Wolog-Client-IP` it forwards with `BFF_SHARED_SECRET`). AI-connector traffic comes from shared provider IPs, so IP keys would throttle users against each other.
 - **Atomic aggregates**: Workout + children (exercises, sets, supersets) sync as one unit in a transaction. On update, children are deleted and re-inserted.
 - **Last-write-wins**: `updatedAt` comparison. Server-newer entities are rejected back to client.
-- **Soft deletes**: Top-level entities (Workout, Exercise, WorkoutTemplate, BodyMeasurement) have `deletedAt`. Children cascade-delete with their parent.
+- **Soft deletes**: Top-level entities (Workout, Exercise, WorkoutTemplate, BodyMeasurement) have `deletedAt`. Children cascade-delete with their parent. `POST /sync/purge` hard-deletes soft-deleted rows older than 5 days, but never an exercise a workout or routine still references (`Exercise` → `WorkoutExercise`/`TemplateExercise` is `onDelete: Cascade`, so that would wipe their history). A workout/routine push referencing an exercise id with no row is rejected as `missing_exercise` (the app re-pushes the exercise, then the workout).
 - **Seeded exercises**: `userId = null` means seeded (bundled in app). `userId` set means custom. Only custom exercises sync.
 - **Refresh token rotation**: Each refresh issues a new token and revokes the old one. Tokens are bcrypt-hashed in DB.
 - **Google auth**: Code exists but is gated — returns 401 if `GOOGLE_CLIENT_ID` env var is not set.
