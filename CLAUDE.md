@@ -142,7 +142,8 @@ Lets Claude (remote MCP at `/mcp`) and ChatGPT (GPT Action via `/openapi.json`) 
 - **Last-write-wins**: `updatedAt` comparison. Server-newer entities are rejected back to client.
 - **Soft deletes**: Top-level entities (Workout, Exercise, WorkoutTemplate, BodyMeasurement) have `deletedAt`. Children cascade-delete with their parent. `POST /sync/purge` hard-deletes soft-deleted rows older than 5 days, but never an exercise a workout or routine still references (`Exercise` → `WorkoutExercise`/`TemplateExercise` is `onDelete: Cascade`, so that would wipe their history). A workout/routine push referencing an exercise id with no row is rejected as `missing_exercise` (the app re-pushes the exercise, then the workout).
 - **Seeded exercises**: `userId = null` means seeded (bundled in app). `userId` set means custom. Only custom exercises sync.
-- **Refresh token rotation**: Each refresh issues a new token and revokes the old one. Tokens are bcrypt-hashed in DB.
+- **Refresh token rotation** (OAuth 2.0 Security BCP): each refresh revokes the presented token and records its successor (`replacedById`); all tokens of one sign-in share `chainId` (null on the first, whose id is the chain). A rotated token is accepted again while its successor is unused (the response was lost — app backgrounded mid-request; otherwise the app keeps a revoked token and is signed out), dropping that successor. A rotated token whose successor was used is a replay: the whole chain is revoked. Tokens are bcrypt-hashed in DB.
+- **Database unreachable** (internal DNS blip `EAI_AGAIN`, P1001/P1017/P2024, refused/reset connections, init errors): `PrismaExceptionFilter` answers 503 + `Retry-After: 5` and logs a warning (no Telegram alert; the uptime monitor catches real outages).
 - **Google auth**: Code exists but is gated — returns 401 if `GOOGLE_CLIENT_ID` env var is not set.
 
 ## Prisma Schema
