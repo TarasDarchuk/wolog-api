@@ -123,11 +123,17 @@ model RefreshToken {
   expiresAt   DateTime
   revokedAt   DateTime?
   createdAt   DateTime  @default(now())
+  // Set when rotated: the token issued in its place. A rotated token whose
+  // successor was never used is accepted once more (the response was lost).
+  replacedById String?  @db.Uuid
+  // All tokens of one sign-in; null on the first one (its own id is the chain).
+  chainId      String?  @db.Uuid
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([tokenFamily])
+  @@index([chainId])
 }
 
 // ─── Workouts (atomic aggregate) ────────────────────────────────────────────

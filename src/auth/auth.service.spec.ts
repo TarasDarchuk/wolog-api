@@ -61,7 +61,7 @@ function createAuthService(
 
   // Stub user lookup for generateTokens()
   prisma.user.findUniqueOrThrow.mockResolvedValue(makeExistingUser());
-  prisma.refreshToken.create.mockResolvedValue({});
+  prisma.refreshToken.create.mockResolvedValue({ id: 'rt-2' });
 
   return new AuthService(
     prisma as any,
@@ -282,32 +282,136 @@ describe('AuthService', () => {
   // ─── Refresh Access Token ─────────────────────────────────────────────
 
   describe('refreshAccessToken', () => {
-    it('rotates refresh token (revoke old + issue new)', async () => {
-      const service = createAuthService(prisma);
-      const candidateToken = {
+    const TOKEN = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    function makeToken(overrides: Record<string, unknown> = {}) {
+      return {
         id: 'rt-1',
+        userId: 'user-1',
         tokenHash: 'hashed',
         tokenFamily: 'aaaaaaaa',
         revokedAt: null,
+        replacedById: null,
+        chainId: null,
         expiresAt: new Date('2099-01-01'),
         deviceName: 'iPhone',
         user: makeExistingUser(),
+        ...overrides,
       };
-      prisma.refreshToken.findMany.mockResolvedValue([candidateToken]);
-      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+    }
 
-      const result = await service.refreshAccessToken({
-        refreshToken: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
-      });
+    beforeEach(() => {
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+      prisma.refreshToken.create.mockResolvedValue({ id: 'rt-2' });
+      prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+    });
+
+    it('rotates: issues a successor in the same chain and records it on the old token', async () => {
+      const service = createAuthService(prisma);
+      prisma.refreshToken.findMany.mockResolvedValue([makeToken()]);
+
+      const result = await service.refreshAccessToken({ refreshToken: TOKEN });
 
       expect(result.accessToken).toBe('jwt-access-token');
-      // Old token revoked
-      expect(prisma.refreshToken.update).toHaveBeenCalledWith({
-        where: { id: 'rt-1' },
+      expect(result.refreshToken).toBe(TOKEN);
+      expect(prisma.refreshToken.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ chainId: 'rt-1' }),
+        }),
+      );
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { id: 'rt-1', replacedById: null },
+        data: { revokedAt: expect.any(Date), replacedById: 'rt-2' },
+      });
+    });
+
+    it('keeps the chain id of an already rotated chain', async () => {
+      const service = createAuthService(prisma);
+      prisma.refreshToken.findMany.mockResolvedValue([
+        makeToken({ chainId: 'rt-0' }),
+      ]);
+
+      await service.refreshAccessToken({ refreshToken: TOKEN });
+
+      expect(prisma.refreshToken.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ chainId: 'rt-0' }),
+        }),
+      );
+    });
+
+    it('reissues when a rotated token comes back before its successor was used (lost response)', async () => {
+      const service = createAuthService(prisma);
+      const revokedAt = new Date('2026-12-24T09:00:00Z');
+      prisma.refreshToken.findMany.mockResolvedValue([
+        makeToken({ revokedAt, replacedById: 'rt-lost' }),
+      ]);
+
+      const result = await service.refreshAccessToken({ refreshToken: TOKEN });
+
+      expect(result.accessToken).toBe('jwt-access-token');
+      // The unused successor is dropped...
+      expect(prisma.refreshToken.updateMany).toHaveBeenNthCalledWith(1, {
+        where: { id: 'rt-lost', revokedAt: null },
         data: { revokedAt: expect.any(Date) },
       });
-      // New token created
-      expect(prisma.refreshToken.create).toHaveBeenCalled();
+      // ...and the old token now points at the new one, keeping its revocation time.
+      expect(prisma.refreshToken.updateMany).toHaveBeenNthCalledWith(2, {
+        where: { id: 'rt-1', replacedById: 'rt-lost' },
+        data: { revokedAt, replacedById: 'rt-2' },
+      });
+    });
+
+    it('revokes the whole sign-in when a rotated token comes back after its successor was used', async () => {
+      const service = createAuthService(prisma);
+      prisma.refreshToken.findMany.mockResolvedValue([
+        makeToken({
+          revokedAt: new Date(),
+          replacedById: 'rt-used',
+          chainId: 'rt-0',
+        }),
+      ]);
+      prisma.refreshToken.updateMany
+        .mockResolvedValueOnce({ count: 0 }) // successor already revoked (used)
+        .mockResolvedValueOnce({ count: 3 });
+
+      await expect(
+        service.refreshAccessToken({ refreshToken: TOKEN }),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.updateMany).toHaveBeenLastCalledWith({
+        where: { OR: [{ id: 'rt-0' }, { chainId: 'rt-0' }], revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+    });
+
+    it('rejects a token revoked by sign-out without touching anything', async () => {
+      const service = createAuthService(prisma);
+      prisma.refreshToken.findMany.mockResolvedValue([
+        makeToken({ revokedAt: new Date() }),
+      ]);
+
+      await expect(
+        service.refreshAccessToken({ refreshToken: TOKEN }),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('decides again when a concurrent request rotated the token first', async () => {
+      const service = createAuthService(prisma);
+      prisma.refreshToken.findMany
+        .mockResolvedValueOnce([makeToken()])
+        .mockResolvedValueOnce([
+          makeToken({ revokedAt: new Date(), replacedById: 'rt-other' }),
+        ]);
+      prisma.refreshToken.updateMany
+        .mockResolvedValueOnce({ count: 0 }) // lost the race on rt-1
+        .mockResolvedValue({ count: 1 });
+
+      const result = await service.refreshAccessToken({ refreshToken: TOKEN });
+
+      expect(result.accessToken).toBe('jwt-access-token');
+      expect(prisma.refreshToken.findMany).toHaveBeenCalledTimes(2);
     });
 
     it('throws UnauthorizedException when no token matches', async () => {
@@ -315,51 +419,30 @@ describe('AuthService', () => {
       prisma.refreshToken.findMany.mockResolvedValue([]);
 
       await expect(
-        service.refreshAccessToken({
-          refreshToken: 'aaaaaaaa-invalid',
-        }),
+        service.refreshAccessToken({ refreshToken: 'aaaaaaaa-invalid' }),
       ).rejects.toThrow(UnauthorizedException);
     });
 
     it('throws UnauthorizedException when bcrypt does not match', async () => {
       const service = createAuthService(prisma);
-      prisma.refreshToken.findMany.mockResolvedValue([
-        {
-          id: 'rt-1',
-          tokenHash: 'hashed',
-          tokenFamily: 'aaaaaaaa',
-          revokedAt: null,
-          expiresAt: new Date('2099-01-01'),
-          user: makeExistingUser(),
-        },
-      ]);
+      prisma.refreshToken.findMany.mockResolvedValue([makeToken()]);
       (bcrypt.compare as jest.Mock).mockResolvedValue(false);
 
       await expect(
-        service.refreshAccessToken({
-          refreshToken: 'aaaaaaaa-wrong-token',
-        }),
+        service.refreshAccessToken({ refreshToken: 'aaaaaaaa-wrong-token' }),
       ).rejects.toThrow(UnauthorizedException);
     });
 
-    it('uses tokenFamily (first 8 chars) for lookup', async () => {
+    it('looks up by tokenFamily (first 8 chars), revoked tokens included', async () => {
       const service = createAuthService(prisma);
       prisma.refreshToken.findMany.mockResolvedValue([]);
 
-      try {
-        await service.refreshAccessToken({
-          refreshToken: '12345678-rest-of-token',
-        });
-      } catch {
-        // expected to throw
-      }
+      await expect(
+        service.refreshAccessToken({ refreshToken: '12345678-rest-of-token' }),
+      ).rejects.toThrow(UnauthorizedException);
 
       expect(prisma.refreshToken.findMany).toHaveBeenCalledWith({
-        where: {
-          tokenFamily: '12345678',
-          revokedAt: null,
-          expiresAt: { gt: expect.any(Date) },
-        },
+        where: { tokenFamily: '12345678', expiresAt: { gt: expect.any(Date) } },
         include: { user: true },
       });
     });

@@ -25,6 +25,9 @@ import {
   AuthResponseDto,
 } from './dto/auth.dto.js';
 
+/** The token was rotated by a concurrent request between read and write. */
+class RotationRaceError extends Error {}
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -214,15 +217,24 @@ export class AuthService {
     return user;
   }
 
-  async refreshAccessToken(dto: RefreshTokenDto): Promise<AuthResponseDto> {
-    // Look up by tokenFamily (first 8 chars of the token used as lookup key)
+  /**
+   * Rotates the refresh token (OAuth 2.0 Security BCP): each refresh revokes
+   * the presented token and issues a successor.
+   * - A rotated token whose successor was never used is accepted again: the
+   *   response carrying the successor never reached the app (it went to the
+   *   background mid-request, the network dropped). Without this the app is
+   *   left with a revoked token and signed out on its next refresh.
+   * - A rotated token whose successor was used is a replayed (possibly stolen)
+   *   token: the whole sign-in chain is revoked.
+   */
+  async refreshAccessToken(
+    dto: RefreshTokenDto,
+    isRetry = false,
+  ): Promise<AuthResponseDto> {
+    // Lookup key: the first 8 chars of the token (named tokenFamily).
     const tokenFamily = dto.refreshToken.substring(0, 8);
     const candidates = await this.prisma.refreshToken.findMany({
-      where: {
-        tokenFamily,
-        revokedAt: null,
-        expiresAt: { gt: new Date() },
-      },
+      where: { tokenFamily, expiresAt: { gt: new Date() } },
       include: { user: true },
     });
 
@@ -238,18 +250,78 @@ export class AuthService {
     if (!matchedToken) {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
+    // Revoked without a successor: signed out.
+    if (matchedToken.revokedAt && !matchedToken.replacedById) {
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
 
-    // Rotate: revoke old, issue new
-    await this.prisma.refreshToken.update({
-      where: { id: matchedToken.id },
-      data: { revokedAt: new Date() },
+    let rawRefreshToken: string | null;
+    try {
+      rawRefreshToken = await this.rotate(matchedToken);
+    } catch (error) {
+      // Another request rotated the same token at the same moment: decide
+      // again against what it wrote.
+      if (error instanceof RotationRaceError && !isRetry) {
+        return this.refreshAccessToken(dto, true);
+      }
+      throw error;
+    }
+
+    if (!rawRefreshToken) {
+      const chainId = matchedToken.chainId ?? matchedToken.id;
+      await this.prisma.refreshToken.updateMany({
+        where: { OR: [{ id: chainId }, { chainId }], revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      this.logger.warn(
+        `Refresh token reuse for user ${matchedToken.userId}: its successor was already used — sign-in revoked`,
+      );
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
+
+    if (matchedToken.revokedAt) {
+      this.logger.log(
+        `Refresh token of user ${matchedToken.userId} presented again before its successor was used — reissued`,
+      );
+    }
+    return this.authResponse(matchedToken.user, rawRefreshToken);
+  }
+
+  /**
+   * Issues the successor of `parent` and records it. Returns the raw token, or
+   * null when `parent` was rotated before and its successor has been used.
+   */
+  private async rotate(parent: {
+    id: string;
+    userId: string;
+    deviceName: string | null;
+    revokedAt: Date | null;
+    replacedById: string | null;
+    chainId: string | null;
+  }): Promise<string | null> {
+    const now = new Date();
+    return this.prisma.$transaction(async (tx) => {
+      if (parent.replacedById) {
+        // Only while the earlier successor is unused; it is dropped.
+        const freed = await tx.refreshToken.updateMany({
+          where: { id: parent.replacedById, revokedAt: null },
+          data: { revokedAt: now },
+        });
+        if (freed.count === 0) return null;
+      }
+      const { rawRefreshToken, id } = await this.createRefreshToken(
+        tx,
+        parent.userId,
+        parent.deviceName ?? undefined,
+        parent.chainId ?? parent.id,
+      );
+      const moved = await tx.refreshToken.updateMany({
+        where: { id: parent.id, replacedById: parent.replacedById },
+        data: { revokedAt: parent.revokedAt ?? now, replacedById: id },
+      });
+      if (moved.count === 0) throw new RotationRaceError();
+      return rawRefreshToken;
     });
-
-    return this.generateTokens(
-      matchedToken.user.id,
-      matchedToken.user.email,
-      matchedToken.deviceName ?? undefined,
-    );
   }
 
   async logout(refreshToken: string): Promise<void> {
@@ -319,11 +391,24 @@ export class AuthService {
     email: string | null,
     deviceName?: string,
   ): Promise<AuthResponseDto> {
-    const accessToken = this.jwtService.sign(
-      { sub: userId, email },
-      { expiresIn: this.configService.get('JWT_ACCESS_EXPIRY', '15m') },
+    const { rawRefreshToken } = await this.createRefreshToken(
+      this.prisma,
+      userId,
+      deviceName,
     );
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+    });
+    return this.authResponse(user, rawRefreshToken, email);
+  }
 
+  /** Stores a new refresh token (hashed) and returns it raw with its row id. */
+  private async createRefreshToken(
+    db: Pick<PrismaService, 'refreshToken'>,
+    userId: string,
+    deviceName?: string,
+    chainId?: string,
+  ): Promise<{ rawRefreshToken: string; id: string }> {
     const rawRefreshToken = uuidv4();
     const tokenFamily = rawRefreshToken.substring(0, 8);
     const tokenHash = await bcrypt.hash(rawRefreshToken, 10);
@@ -334,20 +419,29 @@ export class AuthService {
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + refreshExpiryDays);
 
-    await this.prisma.refreshToken.create({
+    const row = await db.refreshToken.create({
       data: {
         userId,
         tokenHash,
         tokenFamily,
         deviceName: deviceName || null,
         expiresAt,
+        chainId: chainId ?? null,
       },
+      select: { id: true },
     });
+    return { rawRefreshToken, id: row.id };
+  }
 
-    const user = await this.prisma.user.findUniqueOrThrow({
-      where: { id: userId },
-    });
-
+  private authResponse(
+    user: { id: string; email: string | null; displayName: string | null },
+    rawRefreshToken: string,
+    jwtEmail: string | null = user.email,
+  ): AuthResponseDto {
+    const accessToken = this.jwtService.sign(
+      { sub: user.id, email: jwtEmail },
+      { expiresIn: this.configService.get('JWT_ACCESS_EXPIRY', '15m') },
+    );
     return {
       accessToken,
       refreshToken: rawRefreshToken,
