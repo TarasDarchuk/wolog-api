@@ -97,7 +97,7 @@ All routes prefixed with `/api/v1`. All routes require JWT auth except those mar
 - `POST /sync/pull` — Pull changed entities since cursor (paginated)
 - `GET /sync/status` — Last sync timestamps per entity type
 
-### Photos (see `../wolog/docs/photo-sync-api.md`)
+### Photos (see `wiki/projects/wolog/photo-sync-api.md` in the Obsidian vault, below)
 One `Photo` table for workout photos (`workoutId` set, ≤10 per workout) and measurement progress photos (`workoutId` null, referenced by `BodyMeasurement.photoId` — no FK, shared by measurements saved together). Bytes go straight to the bucket at `photos/{userId}/{photoId}.jpg`, ids lowercased (`photoKey`); iOS sends uppercase `UUID.uuidString` while Postgres returns lowercase, and S3 keys are case-sensitive. Objects uploaded before the fix sit under the uppercase-id key: `complete` and `download-url` look under both (`photoKeys`), deletes remove both.
 - Workout push `photos`: missing = untouched, present = full list (upsert, never reset `uploadedAt`; removed ones deleted + objects). Pull always returns `photos` with `uploaded`
 - Measurement push `photo`: missing = keep `photoId`, `null` = clear, object = set + upsert row. Unreferenced progress photos are deleted. Pull returns `photo` (`null` or `{id,width,height,uploaded}`)
@@ -196,12 +196,12 @@ iOS app: `../wolog/` (SwiftUI + SwiftData)
 - Exercises JSON seed data: `../wolog/wolog/Resources/exercises.json` (also copied to `prisma/exercises.json`)
 - Enum definitions: `../wolog/wolog/Shared/SharedEnums.swift`
 
-## Notion
+## Documentation (Obsidian)
 
-The whole Wolog product (iOS app `wolog`, API `wolog-api`, web app `wolog-web`, landing `wolog-landing`) shares one Notion page, "Wolog": https://app.notion.com/p/3241b7ea87b881e19e29f9589a4b6499 (read and write it through the Notion MCP).
+The documentation of the whole Wolog product (iOS app `wolog`, API `wolog-api`, web app `wolog-web`, landing `wolog-landing`) is in the **Obsidian vault** `taras-brain` (Taras, 2026-12-29; before that in the iOS repo's `docs/` and in Notion, which is no longer used): `~/Library/Mobile Documents/iCloud~md~obsidian/Documents/taras-brain`. The hub is `wiki/projects/wolog.md`, the pages are in `wiki/projects/wolog/`. Read the vault's own `CLAUDE.md` before writing there.
 
-- **Feature Roadmap** database: unbuilt ideas only, tagged with `Project` (iOS / API / Web / Landing). When Taras mentions an idea for later, add a row there. When work here ships one of those ideas, delete its row.
-- **Epic: Trainer**, **Epic: Coach** and **Epic: Hard Paywall** databases: big multi-task features, one row per task. A new big feature gets its own `Epic: …` database on the Wolog page instead of crowding Feature Roadmap.
-- **Video Content System — Short-form**: marketing video process.
+- **`ideas.md`**: unbuilt ideas only, tagged by project (iOS / API / Web / Landing). When Taras mentions an idea for later, add it there. When work here ships one of those ideas, delete it.
+- **`trainer.md`**, **`coach.md`**, **`hard-paywall.md`**: big multi-task features. A new big feature gets its own page, plus a row in the hub's table and in `wiki/projects/index.md`.
+- Tasks with a checkbox go only to `wiki/shared/tasks.md`.
 
-The code is the source of truth for status, bugs and decisions. Don't create trackers, logs or checklists in Notion.
+Pages are in English, one topic per page, linked as `[[wiki/projects/wolog/ideas|ideas]]`; bump `updated` in the frontmatter. `raw/` is an archive: never edit it. The code is the source of truth for status, bugs and decisions. Cloud sessions can't see the vault: ask Taras for the page.
